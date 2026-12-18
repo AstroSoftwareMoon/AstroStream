@@ -362,7 +362,12 @@ fn map_args(audio: &[AudioInput]) -> Vec<String> {
         a.extend([s("-map"), format!("{}:a:0", i + 1)]);
     }
     for (i, t) in audio.iter().enumerate() {
+        // `title` for MKV, `handler_name` is what MP4 keeps.
         a.extend([format!("-metadata:s:a:{i}"), format!("title={}", t.title)]);
+        a.extend([
+            format!("-metadata:s:a:{i}"),
+            format!("handler_name={}", t.title),
+        ]);
     }
     a
 }

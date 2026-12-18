@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0c0e">
+<title>AstroStream · Quick panel</title>
+<style>
+:root{--bg:#0c0c0e;--panel:#141417;--card:#1d1d21;--hover:#26262b;--text:#f2f2f3;--dim:#9a9aa0;--a:#ff1493;--b:#9628ff;--live:#ff3b5c;--green:#34d399}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:18px 16px 40px}
+header{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.logo{width:30px;height:30px;border-radius:50%;background:conic-gradient(from 200deg,var(--b),var(--a));-webkit-mask:radial-gradient(circle at 70% 35%,transparent 38%,#000 40%);mask:radial-gradient(circle at 70% 35%,transparent 38%,#000 40%)}
+h1{font-size:19px;margin:0;font-weight:800}
+.status{margin-left:auto;color:var(--dim);font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
+button{border:0;border-radius:16px;padding:18px 12px;font:700 16px inherit;color:#fff;background:var(--card);cursor:pointer;transition:transform .08s,background .15s,box-shadow .2s}
+button:active{transform:scale(.97)}
+.live{background:linear-gradient(90deg,var(--a),var(--b))}
+.live.on{background:var(--live);box-shadow:0 0 0 4px rgba(255,59,92,.25);animation:pulse 1.6s infinite}
+.rec.on{background:rgba(255,59,92,.18);box-shadow:inset 0 0 0 1px var(--live)}
+@keyframes pulse{50%{box-shadow:0 0 0 9px rgba(255,59,92,.08)}}
+h2{font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#606068;margin:20px 0 10px}
+.scenes{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.scene{text-align:left;padding:16px;border-left:4px solid var(--c,#ff1493)}
+.scene.program{background:var(--hover);box-shadow:inset 0 0 0 1px var(--a)}
+.scene small{display:block;color:var(--dim);font-weight:600;font-size:11px;margin-top:4px}
+.audio{display:flex;flex-direction:column;gap:8px}
+.ch{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:14px;padding:12px 14px}
+.ch .n{flex:1;font-weight:600}
+.bar{flex:2;height:6px;border-radius:3px;background:#2a2a30;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--green),#fbbf24);width:0;transition:width .15s}
+.mute{padding:10px 14px;border-radius:12px;font-size:13px}
+.mute.on{background:rgba(255,59,92,.2);color:var(--live)}
+.tr{background:linear-gradient(90deg,var(--a),var(--b));width:100%;margin-top:10px}
+.err{color:var(--live);font-size:13px;min-height:18px}
+</style>
+</head>
+<body>
+<header><div class="logo"></div><h1>AstroStream</h1><span class="status" id="status">…</span></header>
+<div class="row">
+  <button class="live" id="live" onclick="cmd({cmd:'toggle_stream'})">Go Live</button>
+  <button class="rec" id="rec" onclick="cmd({cmd:'toggle_recording'})">● Record</button>
+</div>
+<div class="err" id="err"></div>
+<h2 id="h-scenes">Scenes</h2>
+<div class="scenes" id="scenes"></div>
+<button class="tr" id="tr" style="display:none" onclick="cmd({cmd:'transition'})">Transition ➜</button>
+<h2 id="h-audio">Audio</h2>
+<div class="audio" id="audio"></div>
+<h2 id="h-actions" style="display:none">Actions</h2>
+<div class="scenes" id="actions"></div>
+<script>
+const token=new URLSearchParams(location.search).get('token')||'';
+const es=(navigator.language||'').startsWith('es');
+const T=es?{live:'Emitir',end:'Terminar',rec:'● Grabar',stop:'■ Detener',scenes:'Escenas',audio:'Audio',actions:'Acciones',mute:'Silenciar',muted:'Silenciado',tr:'Transición ➜',onair:'EN DIRECTO',idle:'Listo'}:{live:'Go Live',end:'End stream',rec:'● Record',stop:'■ Stop',scenes:'Scenes',audio:'Audio',actions:'Actions',mute:'Mute',muted:'Muted',tr:'Transition ➜',onair:'LIVE',idle:'Ready'};
+document.getElementById('h-scenes').textContent=T.scenes;document.getElementById('h-audio').textContent=T.audio;document.getElementById('h-actions').textContent=T.actions;document.getElementById('tr').textContent=T.tr;
+const pos=s=>{s=Math.max(0,s|0);const m=String(Math.floor(s/60)%60).padStart(2,'0'),x=String(s%60).padStart(2,'0'),h=Math.floor(s/3600);return (h?h+':':'')+m+':'+x};
+async function cmd(c){try{const r=await fetch('/api/command',{method:'POST',headers:{'X-Astro-Token':token,'Content-Type':'application/json'},body:JSON.stringify(c)});const j=await r.json();document.getElementById('err').textContent=j.ok?'':(j.error||'');refresh()}catch(e){document.getElementById('err').textContent=e}}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+async function refresh(){try{
+ const s=await (await fetch('/api/state?token='+encodeURIComponent(token))).json();
+ const live=document.getElementById('live'),rec=document.getElementById('rec');
+ live.classList.toggle('on',s.streaming);live.textContent=s.streaming?T.end+' · '+pos(s.stream_seconds):T.live;
+ rec.classList.toggle('on',s.recording);rec.textContent=s.recording?T.stop+' · '+pos(s.record_seconds):T.rec;
+ document.getElementById('status').textContent=s.streaming?'🔴 '+T.onair:T.idle;
+ const sc=document.getElementById('scenes');sc.replaceChildren();
+ for(const x of s.scenes){const b=el('button','scene'+(x.name===s.program?' program':''),x.name);b.style.setProperty('--c',`rgb(${x.color.join(',')})`);
+  if(s.studio_mode&&x.name===s.preview){b.appendChild(el('small',null,'PREVIEW'))}
+  b.onclick=()=>cmd({cmd:'switch_scene',scene:String(x.id)});sc.appendChild(b)}
+ document.getElementById('tr').style.display=s.studio_mode?'block':'none';
+ const au=document.getElementById('audio');au.replaceChildren();
+ for(const a of s.audio){const row=el('div','ch');row.appendChild(el('span','n',a.name));const bar=el('div','bar'),i=el('i');i.style.width=Math.max(0,Math.min(100,(a.level_db+60)/60*100))+'%';bar.appendChild(i);row.appendChild(bar);
+  const m=el('button','mute'+(a.muted?' on':''),a.muted?T.muted:T.mute);m.onclick=()=>cmd({cmd:'set_mute',source:String(a.id)});row.appendChild(m);au.appendChild(row)}
+ const ac=document.getElementById('actions');ac.replaceChildren();document.getElementById('h-actions').style.display=s.actions.length?'block':'none';
+ for(const a of s.actions){const b=el('button','scene',a.label);b.onclick=()=>cmd({cmd:'run_action',action:a.id});ac.appendChild(b)}
+}catch(e){document.getElementById('status').textContent='offline'}}
+refresh();setInterval(refresh,700);
+</script>
+</body>
+</html>

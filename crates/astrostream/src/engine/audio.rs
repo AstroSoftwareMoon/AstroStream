@@ -1,0 +1,564 @@
+//! Real-time audio: device capture, the 10 ms mixer clock, monitoring and
+//! the PCM feeds for recordings/streams.
+//!
+//! The mixer thread is the master clock: it produces exactly 100 blocks per
+//! second of wall time. Every capture device is resampled onto that clock
+//! (see `astro_core::audio::resync`), and the video writer uses the same wall
+//! clock, so audio and video can't drift apart.
+
+use astro_core::audio::meter::MeterReading;
+use astro_core::audio::mixer::{MixOutput, SourceProcessor, TrackMixer};
+use astro_core::audio::resync::ResyncBuffer;
+use astro_core::audio::{AudioKind, AudioSource, Block, MonitorMode, BLOCK, SAMPLE_RATE, TRACKS};
+use astro_core::model::Id;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
+use parking_lot::{Mutex, RwLock};
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+type Buf = Arc<Mutex<ResyncBuffer>>;
+
+#[derive(Clone, Copy, Default)]
+pub struct ChannelStats {
+    pub reading: [MeterReading; 2],
+    pub comp_reduction_db: f32,
+    pub gate_open: bool,
+    pub active: bool,
+}
+
+/// A consumer of one mixer track (recording / stream encoder input).
+struct Sink {
+    id: u64,
+    track: usize,
+    tx: Sender<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    config: RwLock<Vec<AudioSource>>,
+    buffers: RwLock<HashMap<Id, Buf>>,
+    stats: Mutex<HashMap<Id, ChannelStats>>,
+    track_stats: Mutex<[[MeterReading; 2]; TRACKS]>,
+    sinks: Mutex<Vec<Sink>>,
+    monitor: Mutex<Option<Buf>>,
+    /// Mono 48 kHz feed of one source for live captions.
+    caption_tap: Mutex<Option<(Id, Sender<Vec<f32>>)>>,
+    errors: Mutex<HashMap<Id, String>>,
+    dropped_blocks: AtomicU64,
+    running: AtomicBool,
+}
+
+enum DeviceCmd {
+    Start(AudioSource),
+    Stop(Id),
+    Monitor(Option<String>),
+}
+
+pub struct AudioEngine {
+    shared: Arc<Shared>,
+    cmd: Sender<DeviceCmd>,
+    started: HashMap<Id, String>,
+    monitor_on: Option<String>,
+    next_sink: u64,
+}
+
+fn device_key(a: &AudioSource) -> String {
+    serde_json::to_string(&a.kind).unwrap_or_default()
+}
+
+impl AudioEngine {
+    pub fn new() -> Self {
+        let shared = Arc::new(Shared::default());
+        shared.running.store(true, Ordering::SeqCst);
+        let (tx, rx) = bounded::<DeviceCmd>(64);
+        {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("audio-devices".into())
+                .spawn(move || device_thread(shared, rx))
+                .expect("spawn audio device thread");
+        }
+        {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("audio-mixer".into())
+                .spawn(move || mixer_thread(shared))
+                .expect("spawn mixer thread");
+        }
+        Self {
+            shared,
+            cmd: tx,
+            started: HashMap::new(),
+            monitor_on: None,
+            next_sink: 1,
+        }
+    }
+
+    /// Applies the mixer configuration: starts/stops devices as needed.
+    pub fn sync(&mut self, sources: &[AudioSource], monitor_device: &str) {
+        *self.shared.config.write() = sources.to_vec();
+        for s in sources {
+            let key = device_key(s);
+            if self.started.get(&s.id) != Some(&key) {
+                if self.started.contains_key(&s.id) {
+                    let _ = self.cmd.send(DeviceCmd::Stop(s.id));
+                }
+                self.shared
+                    .buffers
+                    .write()
+                    .entry(s.id)
+                    .or_insert_with(|| Arc::new(Mutex::new(ResyncBuffer::new(SAMPLE_RATE))));
+                let _ = self.cmd.send(DeviceCmd::Start(s.clone()));
+                self.started.insert(s.id, key);
+            }
+            if let Some(b) = self.shared.buffers.read().get(&s.id) {
+                b.lock().set_delay_ms(s.sync_offset_ms);
+            }
+        }
+        let gone: Vec<Id> = self
+            .started
+            .keys()
+            .filter(|id| !sources.iter().any(|s| s.id == **id))
+            .copied()
+            .collect();
+        for id in gone {
+            let _ = self.cmd.send(DeviceCmd::Stop(id));
+            self.started.remove(&id);
+            self.shared.buffers.write().remove(&id);
+            self.shared.stats.lock().remove(&id);
+        }
+        let want_monitor = sources
+            .iter()
+            .any(|s| s.monitor != MonitorMode::Off)
+            .then(|| monitor_device.to_string());
+        if want_monitor != self.monitor_on {
+            let _ = self.cmd.send(DeviceCmd::Monitor(want_monitor.clone()));
+            self.monitor_on = want_monitor;
+        }
+    }
+
+    pub fn stats(&self, id: Id) -> ChannelStats {
+        self.shared
+            .stats
+            .lock()
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn track_stats(&self, track: usize) -> [MeterReading; 2] {
+        self.shared.track_stats.lock()[track]
+    }
+
+    pub fn error(&self, id: Id) -> Option<String> {
+        self.shared.errors.lock().get(&id).cloned()
+    }
+
+    /// Subscribes to a track's PCM (interleaved f32 LE stereo, 10 ms chunks).
+    pub fn add_sink(&mut self, track: usize) -> (u64, Receiver<Vec<u8>>) {
+        // 6 s of buffering while ffmpeg starts up.
+        let (tx, rx) = bounded(600);
+        let id = self.next_sink;
+        self.next_sink += 1;
+        self.shared.sinks.lock().push(Sink {
+            id,
+            track: track.min(TRACKS - 1),
+            tx,
+        });
+        (id, rx)
+    }
+
+    pub fn remove_sink(&self, id: u64) {
+        self.shared.sinks.lock().retain(|s| s.id != id);
+    }
+
+    pub fn set_caption_tap(&self, tap: Option<(Id, Sender<Vec<f32>>)>) {
+        *self.shared.caption_tap.lock() = tap;
+    }
+
+    pub fn dropped_blocks(&self) -> u64 {
+        self.shared.dropped_blocks.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shared.running.store(false, Ordering::SeqCst);
+    }
+}
+
+// ───────────────────────────── mixer clock ─────────────────────────────
+
+fn mixer_thread(shared: Arc<Shared>) {
+    let mut processors: HashMap<Id, SourceProcessor> = HashMap::new();
+    let mut blocks: HashMap<Id, Block> = HashMap::new();
+    let mut mixer = TrackMixer::default();
+    let mut out = MixOutput::default();
+    let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let period = Duration::from_micros(1_000_000 * BLOCK as u64 / SAMPLE_RATE as u64);
+    let t0 = Instant::now();
+    let mut k: u64 = 0;
+    while shared.running.load(Ordering::SeqCst) {
+        let due = t0 + period * (k as u32 + 1);
+        let now = Instant::now();
+        if due > now {
+            std::thread::sleep(due - now);
+        }
+        // If we fell far behind (machine suspended), resynchronise.
+        let behind = Instant::now().saturating_duration_since(t0 + period * (k as u32 + 1));
+        if behind > Duration::from_millis(500) {
+            k += (behind.as_micros() / period.as_micros()) as u64;
+        }
+        k += 1;
+
+        let config = shared.config.read().clone();
+        let buffers = shared.buffers.read().clone();
+        let mut active = HashMap::new();
+        for s in &config {
+            let block = blocks.entry(s.id).or_default();
+            let real = match buffers.get(&s.id) {
+                Some(b) => b.lock().pull(block),
+                None => {
+                    block.clear();
+                    false
+                }
+            };
+            active.insert(s.id, real);
+            if let Some((tap_id, tx)) = shared.caption_tap.lock().as_ref() {
+                if *tap_id == s.id {
+                    let mono: Vec<f32> = block.ch[0]
+                        .iter()
+                        .zip(&block.ch[1])
+                        .map(|(a, b)| (a + b) * 0.5)
+                        .collect();
+                    let _ = tx.try_send(mono);
+                }
+            }
+            processors.entry(s.id).or_default().process(s, block);
+        }
+        processors.retain(|id, _| config.iter().any(|s| s.id == *id));
+        blocks.retain(|id, _| config.iter().any(|s| s.id == *id));
+
+        mixer.mix(
+            config.iter().filter_map(|s| Some((s, blocks.get(&s.id)?))),
+            &mut out,
+        );
+
+        {
+            let mut stats = shared.stats.lock();
+            for s in &config {
+                if let Some(p) = processors.get(&s.id) {
+                    stats.insert(
+                        s.id,
+                        ChannelStats {
+                            reading: p.reading,
+                            comp_reduction_db: p.comp_reduction_db,
+                            gate_open: p.gate_open,
+                            active: active.get(&s.id).copied().unwrap_or(false),
+                        },
+                    );
+                }
+            }
+            *shared.track_stats.lock() = out.track_readings;
+        }
+
+        {
+            let sinks = shared.sinks.lock();
+            for sink in sinks.iter() {
+                bytes.clear();
+                out.tracks[sink.track].write_interleaved_f32(&mut bytes);
+                if let Err(TrySendError::Full(_)) = sink.tx.try_send(bytes.clone()) {
+                    shared.dropped_blocks.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        if let Some(m) = shared.monitor.lock().as_ref() {
+            let mut inter = Vec::with_capacity(BLOCK * 2);
+            for i in 0..BLOCK {
+                inter.push(out.monitor.ch[0][i]);
+                inter.push(out.monitor.ch[1][i]);
+            }
+            m.lock().push_interleaved(&inter, 2);
+        }
+    }
+}
+
+// ───────────────────────────── devices ─────────────────────────────
+
+enum Capture {
+    Cpal(cpal::Stream),
+    Process(Arc<AtomicBool>, Arc<Mutex<Option<std::process::Child>>>),
+}
+
+fn device_thread(shared: Arc<Shared>, rx: Receiver<DeviceCmd>) {
+    let mut captures: HashMap<Id, Capture> = HashMap::new();
+    let mut monitor: Option<cpal::Stream> = None;
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            DeviceCmd::Start(src) => {
+                let buf = shared.buffers.read().get(&src.id).cloned();
+                let Some(buf) = buf else { continue };
+                match start_capture(&src, buf) {
+                    Ok(c) => {
+                        shared.errors.lock().remove(&src.id);
+                        captures.insert(src.id, c);
+                    }
+                    Err(e) => {
+                        log::warn!("audio source {}: {e}", src.name);
+                        shared.errors.lock().insert(src.id, e);
+                    }
+                }
+            }
+            DeviceCmd::Stop(id) => {
+                if let Some(c) = captures.remove(&id) {
+                    stop_capture(c);
+                }
+            }
+            DeviceCmd::Monitor(dev) => {
+                monitor = None;
+                *shared.monitor.lock() = None;
+                if let Some(dev) = dev {
+                    match start_monitor(&dev) {
+                        Ok((stream, buf)) => {
+                            *shared.monitor.lock() = Some(buf);
+                            monitor = Some(stream);
+                        }
+                        Err(e) => log::warn!("monitoring: {e}"),
+                    }
+                }
+            }
+        }
+    }
+    drop(monitor);
+    for (_, c) in captures {
+        stop_capture(c);
+    }
+}
+
+fn stop_capture(c: Capture) {
+    match c {
+        Capture::Cpal(s) => drop(s),
+        Capture::Process(stop, child) => {
+            stop.store(true, Ordering::SeqCst);
+            if let Some(mut ch) = child.lock().take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
+    }
+}
+
+fn find_device(host: &cpal::Host, name: &str, output: bool) -> Option<cpal::Device> {
+    if name.is_empty() {
+        return if output {
+            host.default_output_device()
+        } else {
+            host.default_input_device()
+        };
+    }
+    let mut it: Box<dyn Iterator<Item = cpal::Device>> = if output {
+        Box::new(host.output_devices().ok()?)
+    } else {
+        Box::new(host.input_devices().ok()?)
+    };
+    it.find(|d| d.description().map(|x| x.name() == name).unwrap_or(false))
+}
+
+fn start_capture(src: &AudioSource, buf: Buf) -> Result<Capture, String> {
+    match &src.kind {
+        AudioKind::Input { device } => {
+            let host = cpal::default_host();
+            let dev = find_device(&host, device, false)
+                .or_else(|| host.default_input_device())
+                .ok_or("no input device")?;
+            cpal_input(&dev, buf, false).map(Capture::Cpal)
+        }
+        AudioKind::Desktop { device } => {
+            #[cfg(windows)]
+            {
+                // WASAPI: an output device opened for input = loopback.
+                let host = cpal::default_host();
+                let dev = find_device(&host, device, true)
+                    .or_else(|| host.default_output_device())
+                    .ok_or("no output device")?;
+                cpal_input(&dev, buf, true).map(Capture::Cpal)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                pulse_monitor(device, buf)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = (device, buf);
+                Err("macOS needs a loopback device (e.g. BlackHole) added as a microphone".into())
+            }
+        }
+    }
+}
+
+fn cpal_input(dev: &cpal::Device, buf: Buf, loopback: bool) -> Result<cpal::Stream, String> {
+    let cfg = if loopback {
+        dev.default_output_config()
+    } else {
+        dev.default_input_config()
+    }
+    .map_err(|e| e.to_string())?;
+    let rate = cfg.sample_rate();
+    let channels = cfg.channels() as usize;
+    *buf.lock() = ResyncBuffer::new(rate);
+    let err = |e: cpal::Error| log::warn!("audio stream error: {e}");
+    let config = cfg.config();
+    let stream = match cfg.sample_format() {
+        cpal::SampleFormat::F32 => {
+            let b = buf.clone();
+            dev.build_input_stream::<f32, _, _>(
+                config,
+                move |data, _| b.lock().push_interleaved(data, channels),
+                err,
+                None,
+            )
+        }
+        cpal::SampleFormat::I16 => {
+            let b = buf.clone();
+            dev.build_input_stream::<i16, _, _>(
+                config,
+                move |data, _| {
+                    let f: Vec<f32> = data.iter().map(|s| *s as f32 / 32768.0).collect();
+                    b.lock().push_interleaved(&f, channels)
+                },
+                err,
+                None,
+            )
+        }
+        cpal::SampleFormat::I32 => {
+            let b = buf.clone();
+            dev.build_input_stream::<i32, _, _>(
+                config,
+                move |data, _| {
+                    let f: Vec<f32> = data.iter().map(|s| *s as f32 / 2_147_483_648.0).collect();
+                    b.lock().push_interleaved(&f, channels)
+                },
+                err,
+                None,
+            )
+        }
+        cpal::SampleFormat::U16 => {
+            let b = buf.clone();
+            dev.build_input_stream::<u16, _, _>(
+                config,
+                move |data, _| {
+                    let f: Vec<f32> = data
+                        .iter()
+                        .map(|s| (*s as f32 - 32768.0) / 32768.0)
+                        .collect();
+                    b.lock().push_interleaved(&f, channels)
+                },
+                err,
+                None,
+            )
+        }
+        other => return Err(format!("unsupported sample format {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+#[cfg(target_os = "linux")]
+fn pulse_monitor(device: &str, buf: Buf) -> Result<Capture, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+    let (s, c) = (stop.clone(), child.clone());
+    let args = astro_core::capture::pulse_monitor_args(device);
+    *buf.lock() = ResyncBuffer::new(SAMPLE_RATE);
+    std::thread::Builder::new()
+        .name("desktop-audio".into())
+        .spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                let Ok(mut ch) = crate::ffmpeg::spawn(&args, false, true) else {
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                };
+                let mut out = ch.stdout.take().expect("stdout");
+                *c.lock() = Some(ch);
+                let mut bytes = vec![0u8; 480 * 2 * 4];
+                while out.read_exact(&mut bytes).is_ok() {
+                    let f: Vec<f32> = bytes
+                        .chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                        .collect();
+                    buf.lock().push_interleaved(&f, 2);
+                }
+                if let Some(mut ch) = c.lock().take() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                }
+                if !s.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Capture::Process(stop, child))
+}
+
+fn start_monitor(device: &str) -> Result<(cpal::Stream, Buf), String> {
+    let host = cpal::default_host();
+    let dev = find_device(&host, device, true)
+        .or_else(|| host.default_output_device())
+        .ok_or("no output device")?;
+    let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+    let rate = cfg.sample_rate();
+    let channels = cfg.channels() as usize;
+    let buf: Buf = Arc::new(Mutex::new(ResyncBuffer::with_rates(SAMPLE_RATE, rate)));
+    let b = buf.clone();
+    let mut l = Vec::new();
+    let mut r = Vec::new();
+    let mut fill = move |n: usize| -> (Vec<f32>, Vec<f32>) {
+        l.resize(n, 0.0);
+        r.resize(n, 0.0);
+        b.lock().pull_into(&mut l, &mut r);
+        (l.clone(), r.clone())
+    };
+    let err = |e: cpal::Error| log::warn!("monitor stream error: {e}");
+    let stream = match cfg.sample_format() {
+        cpal::SampleFormat::F32 => dev.build_output_stream::<f32, _, _>(
+            cfg.config(),
+            move |data: &mut [f32], _| {
+                let frames = data.len() / channels.max(1);
+                let (l, r) = fill(frames);
+                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
+                    for (c, s) in frame.iter_mut().enumerate() {
+                        *s = if c % 2 == 0 { l[i] } else { r[i] };
+                    }
+                }
+            },
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I16 => dev.build_output_stream::<i16, _, _>(
+            cfg.config(),
+            move |data: &mut [i16], _| {
+                let frames = data.len() / channels.max(1);
+                let (l, r) = fill(frames);
+                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
+                    for (c, s) in frame.iter_mut().enumerate() {
+                        let v = if c % 2 == 0 { l[i] } else { r[i] };
+                        *s = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+                    }
+                }
+            },
+            err,
+            None,
+        ),
+        other => return Err(format!("unsupported monitor format {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((stream, buf))
+}

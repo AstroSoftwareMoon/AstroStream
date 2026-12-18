@@ -11,10 +11,12 @@
 //! is locked to the video clock.
 
 use super::{Block, BLOCK, SAMPLE_RATE};
+
 use std::collections::VecDeque;
 
 pub struct ResyncBuffer {
     in_rate: u32,
+    out_rate: u32,
     buf: [VecDeque<f32>; 2],
     /// Fractional read position into `buf`.
     pos: f64,
@@ -36,9 +38,16 @@ pub const TARGET_LATENCY_MS: f64 = 40.0;
 const MAX_ADJ: f64 = 0.01;
 
 impl ResyncBuffer {
+    /// Converts `in_rate` to the 48 kHz mixer rate.
     pub fn new(in_rate: u32) -> Self {
+        Self::with_rates(in_rate, SAMPLE_RATE)
+    }
+
+    /// Converts between arbitrary rates (e.g. mixer → monitoring device).
+    pub fn with_rates(in_rate: u32, out_rate: u32) -> Self {
         let mut s = Self {
             in_rate: in_rate.max(1),
+            out_rate: out_rate.max(1),
             buf: [VecDeque::new(), VecDeque::new()],
             pos: 0.0,
             adj: 0.0,
@@ -125,13 +134,20 @@ impl ResyncBuffer {
     /// Produces exactly one 48 kHz block. Returns false when the block is
     /// silence because the source had no data (not started or starved).
     pub fn pull(&mut self, out: &mut Block) -> bool {
+        let [l, r] = &mut out.ch;
+        self.pull_into(&mut l[..BLOCK], &mut r[..BLOCK])
+    }
+
+    /// Fills `l`/`r` (same length) with resampled audio at the output rate.
+    pub fn pull_into(&mut self, l: &mut [f32], r: &mut [f32]) -> bool {
+        let n_out = l.len().min(r.len());
         let level = self.buffered();
         if !self.primed {
             if level >= self.target {
                 self.primed = true;
                 self.level_avg = level;
             } else {
-                out.clear();
+                l.iter_mut().chain(r.iter_mut()).for_each(|s| *s = 0.0);
                 return false;
             }
         }
@@ -144,30 +160,31 @@ impl ResyncBuffer {
             self.integral = 0.0;
         }
 
-        // PI controller on the smoothed buffer level.
-        self.level_avg += 0.05 * (self.buffered() - self.level_avg);
+        // PI controller on the smoothed buffer level (gains are per 10 ms).
+        let blocks = (n_out as f64 / (self.out_rate as f64 / 100.0)).max(0.01);
+        let a = 1.0 - (0.95f64).powf(blocks);
+        self.level_avg += a * (self.buffered() - self.level_avg);
         let err = (self.level_avg - self.target) / self.target.max(1.0);
-        self.integral = (self.integral + err * 0.01).clamp(-1.0, 1.0);
+        self.integral = (self.integral + err * 0.01 * blocks).clamp(-1.0, 1.0);
         self.adj = (err * 0.004 + self.integral * 0.002).clamp(-MAX_ADJ, MAX_ADJ);
 
-        let step = self.in_rate as f64 / SAMPLE_RATE as f64 * (1.0 + self.adj);
+        let step = self.in_rate as f64 / self.out_rate as f64 * (1.0 + self.adj);
         let mut real = true;
-        for n in 0..BLOCK {
+        for n in 0..n_out {
             let i = self.pos.floor();
             let f = (self.pos - i) as f32;
             let i = i as isize;
             if (i + 2) as usize >= self.buf[0].len() {
                 // Starved: pad the rest with silence and re-prime.
-                for c in out.ch.iter_mut() {
-                    c[n..].iter_mut().for_each(|s| *s = 0.0);
-                }
+                l[n..].iter_mut().for_each(|s| *s = 0.0);
+                r[n..].iter_mut().for_each(|s| *s = 0.0);
                 self.primed = false;
                 self.underruns += 1;
                 real = n > 0;
                 break;
             }
-            out.ch[0][n] = Self::hermite(&self.buf[0], i, f);
-            out.ch[1][n] = Self::hermite(&self.buf[1], i, f);
+            l[n] = Self::hermite(&self.buf[0], i, f);
+            r[n] = Self::hermite(&self.buf[1], i, f);
             self.pos += step;
         }
 
@@ -280,6 +297,22 @@ mod tests {
         }
         assert!(blocks >= 9);
         assert_eq!(rb.underruns, 1);
+    }
+
+    #[test]
+    fn converts_to_device_rate_with_odd_callback_sizes() {
+        // Mixer (48 kHz) → 44.1 kHz monitor device pulling 441-sample chunks.
+        let mut rb = ResyncBuffer::with_rates(48_000, 44_100);
+        let mut l = vec![0.0; 441];
+        let mut r = vec![0.0; 441];
+        for _ in 0..3000 {
+            rb.push_interleaved(&[0.25; 960], 2); // 10 ms stereo
+            rb.pull_into(&mut l, &mut r);
+        }
+        assert!(rb.underruns <= 1);
+        assert!((l[200] - 0.25).abs() < 1e-4);
+        let target = TARGET_LATENCY_MS / 1000.0 * 48_000.0;
+        assert!((rb.buffered() - target).abs() < target * 0.6);
     }
 
     #[test]
