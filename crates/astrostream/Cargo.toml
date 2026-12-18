@@ -1,0 +1,9 @@
+[package]
+name = "astrostream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"] }
+egui-phosphor = "0.15"
