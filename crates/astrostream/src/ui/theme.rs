@@ -257,7 +257,9 @@ pub fn primary_button(
 
 /// Width a pill needs for `text` (at least `min`).
 pub fn pill_width(ui: &Ui, text: &str, min: f32) -> f32 {
-    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.0, semibold()), TEXT);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::new(13.0, semibold()), TEXT);
     (g.size().x + 26.0).max(min)
 }
 

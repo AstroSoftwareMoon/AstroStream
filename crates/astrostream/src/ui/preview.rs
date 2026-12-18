@@ -214,7 +214,12 @@ fn canvas_view(
     if live {
         // Bottom-right, where overlays rarely are.
         let label = format!("{} {}", icon::BROADCAST, tr("live"));
-        let bw = ui.painter().layout_no_wrap(label.clone(), FontId::new(11.0, bold()), Color32::WHITE).size().x + 20.0;
+        let bw = ui
+            .painter()
+            .layout_no_wrap(label.clone(), FontId::new(11.0, bold()), Color32::WHITE)
+            .size()
+            .x
+            + 20.0;
         let badge = Rect::from_min_size(rect.max - vec2(bw + 10.0, 32.0), vec2(bw, 22.0));
         painter.rect_filled(badge, CornerRadius::same(255), LIVE);
         painter.text(
