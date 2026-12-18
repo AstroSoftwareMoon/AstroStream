@@ -3,6 +3,7 @@
 
 use super::Request;
 use astro_core::alerts::{parse_twitch_irc, twitch_irc_login, IrcEvent};
+use astro_core::chat::{ChatKind, ChatLine};
 use astro_core::control::{Command, Event};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -19,7 +20,12 @@ pub struct TwitchReader {
 }
 
 impl TwitchReader {
-    pub fn start(channel: &str, tx: Sender<Request>, events: Sender<Event>) -> Self {
+    pub fn start(
+        channel: &str,
+        tx: Sender<Request>,
+        events: Sender<Event>,
+        chat: Sender<ChatLine>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new("…".to_string()));
         let channel = channel.trim().trim_start_matches('#').to_ascii_lowercase();
@@ -31,7 +37,7 @@ impl TwitchReader {
                     let mut attempt = 0u64;
                     while !stop.load(Ordering::SeqCst) {
                         *status.lock() = format!("connecting to #{ch}…");
-                        match run(&ch, &tx, &events, &stop, &status) {
+                        match run(&ch, &tx, &events, &chat, &stop, &status) {
                             Ok(()) => attempt = 0,
                             Err(e) => {
                                 attempt += 1;
@@ -65,10 +71,14 @@ fn run(
     ch: &str,
     tx: &Sender<Request>,
     events: &Sender<Event>,
+    chat: &Sender<ChatLine>,
     stop: &AtomicBool,
     status: &Mutex<String>,
 ) -> std::io::Result<()> {
-    let mut sock = TcpStream::connect(("irc.chat.twitch.tv", 6667))?;
+    // ASTRO_TWITCH_IRC=host:port points at another server (testing).
+    let addr =
+        std::env::var("ASTRO_TWITCH_IRC").unwrap_or_else(|_| "irc.chat.twitch.tv:6667".into());
+    let mut sock = TcpStream::connect(addr.as_str())?;
     sock.set_read_timeout(Some(Duration::from_secs(1)))?;
     for l in twitch_irc_login(ch) {
         sock.write_all(format!("{l}\r\n").as_bytes())?;
@@ -98,8 +108,28 @@ fn run(
                             None,
                         ));
                     }
-                    IrcEvent::Chat { user, text } => {
-                        let _ = events.try_send(Event::ChatMessage { user, text });
+                    IrcEvent::Chat {
+                        user,
+                        text,
+                        color,
+                        badges,
+                    } => {
+                        let _ = chat.try_send(ChatLine {
+                            kind: ChatKind::Message,
+                            platform: "twitch".into(),
+                            channel: ch.to_string(),
+                            user: user.clone(),
+                            color,
+                            badges,
+                            text: text.clone(),
+                            at_ms: astro_core::chat::now_ms(),
+                        });
+                        let _ = events.try_send(Event::ChatMessage {
+                            user,
+                            text,
+                            platform: "twitch".into(),
+                            channel: ch.to_string(),
+                        });
                     }
                     IrcEvent::Other => {}
                 }

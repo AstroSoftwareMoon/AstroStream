@@ -57,6 +57,7 @@ impl Canvas {
         }
     }
 
+    #[allow(clippy::needless_range_loop)]
     pub fn blend(&mut self, x: i32, y: i32, c: [u8; 4], cov: f32) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
             return;
@@ -99,6 +100,7 @@ impl Canvas {
     }
 
     /// Horizontal gradient fill (used for alert accents).
+    #[allow(clippy::too_many_arguments)]
     pub fn gradient_rect(
         &mut self,
         x0: f32,
@@ -176,6 +178,7 @@ pub fn measure(text: &str, size: f32, bold: bool) -> (f32, f32, f32, f32) {
     (max_w, line_h * lines.max(1) as f32, line_h, f.ascent())
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Draws text with its top-left at (x, y).
 pub fn draw_text(
     c: &mut Canvas,

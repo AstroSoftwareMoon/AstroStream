@@ -11,7 +11,7 @@ use astro_core::services::{Destination, Platform};
 use eframe::egui::{self, vec2, Color32, CornerRadius, FontId, RichText};
 use egui_phosphor::regular as icon;
 
-const PAGES: [(Page, &str, &str); 10] = [
+const PAGES: [(Page, &str, &str); 11] = [
     (Page::General, icon::GEAR_SIX, "general"),
     (Page::Video, icon::MONITOR, "video"),
     (Page::Output, icon::RECORD, "output"),
@@ -20,6 +20,7 @@ const PAGES: [(Page, &str, &str); 10] = [
     (Page::Hotkeys, icon::KEYBOARD, "hotkeys"),
     (Page::Alerts, icon::BELL, "alerts"),
     (Page::Plugins, icon::PUZZLE_PIECE, "plugins"),
+    (Page::Ai, icon::SPARKLE, "ai_assistant"),
     (Page::Profiles, icon::EXPORT, "profiles"),
     (Page::About, icon::SHIELD_CHECK, "about"),
 ];
@@ -206,6 +207,7 @@ pub fn show(app: &mut AstroApp, ctx: &egui::Context) {
                                         Page::Hotkeys => hotkeys(app, ui),
                                         Page::Alerts => alerts(app, ui),
                                         Page::Plugins => plugins(app, ui),
+                                        Page::Ai => ai_page(app, ui),
                                         Page::Profiles => profiles(app, ui),
                                         Page::About => about(app, ui),
                                     }
@@ -260,6 +262,76 @@ fn general(app: &mut AstroApp, ui: &mut egui::Ui) {
             app.engine.shared.write().preview_enabled = on;
         }
     });
+    ui.add_space(10.0);
+    section_title(ui, tr("kind_captions"));
+    ui.label(
+        RichText::new(tr("captions_note"))
+            .color(TEXT_DIM)
+            .size(12.0),
+    );
+    row(ui, tr("captions_model"), |ui| {
+        let name = std::path::Path::new(&app.profile.captions.model_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "—".into());
+        ui.label(RichText::new(name).color(TEXT_DIM));
+        if ui
+            .button(format!("{} {}", icon::FOLDER_OPEN, tr("browse")))
+            .clicked()
+        {
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter("whisper.cpp", &["bin", "gguf"])
+                .pick_file()
+            {
+                app.profile.captions.model_path = p.to_string_lossy().into_owned();
+            }
+        }
+    });
+    row(ui, tr("captions_language"), |ui| {
+        let langs = [
+            ("auto", "Auto"),
+            ("es", "Español"),
+            ("en", "English"),
+            ("pt", "Português"),
+            ("fr", "Français"),
+            ("de", "Deutsch"),
+            ("it", "Italiano"),
+        ];
+        let cur = langs
+            .iter()
+            .find(|l| l.0 == app.profile.captions.language)
+            .map(|l| l.1)
+            .unwrap_or("Auto");
+        egui::ComboBox::from_id_salt("cap-lang")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                for (code, label) in langs {
+                    ui.selectable_value(
+                        &mut app.profile.captions.language,
+                        code.to_string(),
+                        label,
+                    );
+                }
+            });
+    });
+    ui.hyperlink_to(
+        tr("get_models"),
+        "https://huggingface.co/ggerganov/whisper.cpp/tree/main",
+    );
+    if let Some(w) = &app.engine.caption_worker {
+        ui.label(
+            RichText::new(format!("{} {}", icon::CLOSED_CAPTIONING, w.status.lock()))
+                .color(TEXT_DIM)
+                .size(12.0),
+        );
+    }
+    if !crate::engine::captions::AVAILABLE {
+        ui.label(
+            RichText::new(format!("{} built without captions", icon::WARNING))
+                .color(YELLOW)
+                .size(12.0),
+        );
+    }
     ui.add_space(10.0);
     section_title(ui, "ffmpeg");
     match crate::ffmpeg::ffmpeg_path() {
@@ -617,6 +689,31 @@ fn destinations(app: &mut AstroApp, ui: &mut egui::Ui) {
     }
     ui.add_space(4.0);
     section_title(ui, tr("add_destination"));
+    if primary_button(
+        ui,
+        tr("add_all_platforms"),
+        icon::GLOBE,
+        vec2(330.0, 34.0),
+        (ACCENT, ACCENT2),
+    )
+    .clicked()
+    {
+        for p in [
+            Platform::Twitch,
+            Platform::YouTube,
+            Platform::Kick,
+            Platform::TikTok,
+        ] {
+            if !app.profile.destinations.iter().any(|d| d.platform == p) {
+                let mut d = Destination::new(p);
+                d.name = unique(&app.profile.destinations, p.label());
+                app.profile.destinations.push(d);
+            }
+        }
+        // TikTok streams the vertical canvas.
+        app.profile.video.vertical_enabled = true;
+    }
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         for p in Platform::ALL {
             let (rect, resp) = ui.allocate_exact_size(vec2(116.0, 36.0), egui::Sense::click());
@@ -915,6 +1012,105 @@ fn plugins(app: &mut AstroApp, ui: &mut egui::Ui) {
             });
         });
         ui.add_space(6.0);
+    }
+}
+
+fn ai_page(app: &mut AstroApp, ui: &mut egui::Ui) {
+    use astro_core::settings::AiProvider;
+    row(ui, tr("enabled"), |ui| {
+        toggle(ui, &mut app.profile.ai.enabled);
+    });
+    row(ui, tr("ai_provider"), |ui| {
+        ui.vertical(|ui| {
+            for p in AiProvider::ALL {
+                let on = app.profile.ai.provider == p;
+                if pill_button(ui, p.label(), on, vec2(260.0, 28.0)).clicked() && !on {
+                    let ai = &mut app.profile.ai;
+                    ai.provider = p;
+                    ai.base_url = p.default_url().into();
+                    ai.model = p.default_model().into();
+                    ai.api_key.clear();
+                }
+            }
+        });
+    });
+    let ai = &mut app.profile.ai;
+    let p = ai.provider;
+    row(ui, tr("model"), |ui| {
+        let hint = match p {
+            AiProvider::Ollama => "llama3.2, qwen2.5, mistral…",
+            AiProvider::OpenAi => "gpt-…",
+            AiProvider::Anthropic => "claude-opus-5-5",
+            AiProvider::Compatible => "model id",
+        };
+        ui.add(
+            egui::TextEdit::singleline(&mut ai.model)
+                .hint_text(hint)
+                .desired_width(260.0),
+        );
+    });
+    if p != AiProvider::Anthropic {
+        row(ui, tr("base_url"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut ai.base_url).desired_width(260.0));
+        });
+    }
+    if p != AiProvider::Ollama {
+        row(ui, tr("api_key"), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut ai.api_key)
+                    .password(true)
+                    .desired_width(260.0),
+            );
+        });
+    }
+    if p == AiProvider::Anthropic {
+        ui.label(
+            RichText::new(tr("ai_claude_auth"))
+                .color(TEXT_FAINT)
+                .size(11.5),
+        );
+    }
+    row(ui, tr("context_lines"), |ui| {
+        ui.add(egui::Slider::new(&mut ai.context_lines, 5..=200));
+    });
+    ui.label(RichText::new(tr("persona")).color(TEXT_DIM));
+    ui.add(
+        egui::TextEdit::multiline(&mut ai.persona)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text(
+                "Eres el copiloto de un streamer de juegos de carreras. Sé breve y divertido.",
+            ),
+    );
+    let (icon_, note, color) = if p.is_local() {
+        (icon::SHIELD_CHECK, tr("ai_privacy_local"), GREEN)
+    } else {
+        (icon::INFO, tr("ai_privacy_cloud"), TEXT_DIM)
+    };
+    ui.label(
+        RichText::new(format!("{icon_} {note}"))
+            .color(color)
+            .size(12.0),
+    );
+    ui.add_space(6.0);
+    if primary_button(
+        ui,
+        tr("ai_test"),
+        icon::SPARKLE,
+        vec2(140.0, 32.0),
+        (ACCENT, ACCENT2),
+    )
+    .clicked()
+    {
+        let q = if i18n::lang() == Lang::Es {
+            "Saluda al chat en una frase."
+        } else {
+            "Say hi to chat in one sentence."
+        };
+        app.show_chat = true;
+        if let Err(e) = app.ask_ai(q) {
+            app.engine.notify(e, true);
+        }
     }
 }
 

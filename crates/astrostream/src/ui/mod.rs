@@ -1,5 +1,6 @@
 //! The AstroStream window.
 
+mod chat;
 mod mixer;
 mod preview;
 mod props;
@@ -38,6 +39,7 @@ pub enum Page {
     Hotkeys,
     Alerts,
     Plugins,
+    Ai,
     Profiles,
     About,
 }
@@ -84,8 +86,11 @@ impl CpuMonitor {
     }
 }
 
+/// (program texture, preview texture, size) of one canvas.
+pub type CanvasTextures = (egui::TextureId, egui::TextureId, (u32, u32));
+
 pub struct Textures {
-    pub ids: [Option<(egui::TextureId, egui::TextureId, (u32, u32))>; 2],
+    pub ids: [Option<CanvasTextures>; 2],
     pub generation: u64,
 }
 
@@ -112,12 +117,16 @@ pub struct AstroApp {
     dirty_collection: Option<Instant>,
     dirty_profile: Option<Instant>,
     last_snapshot: String,
+    last_caption: String,
     fps_counter: (u64, Instant, f32),
     pub recordings_dir: PathBuf,
     pub caches: Caches,
     pub export_keys: bool,
     pub new_name: String,
-    pub hotkey_capture: Option<usize>,
+    pub show_chat: bool,
+    pub chat_input: String,
+    pub chat_seen: u64,
+    pub ctx: egui::Context,
 }
 
 /// Device lists, refreshed on demand (enumeration can be slowish).
@@ -211,12 +220,16 @@ impl AstroApp {
             dirty_collection: None,
             dirty_profile: None,
             last_snapshot: String::new(),
+            last_caption: String::new(),
             fps_counter: (0, Instant::now(), 0.0),
             recordings_dir,
             caches: Caches::default(),
             export_keys: false,
             new_name: String::new(),
-            hotkey_capture: None,
+            show_chat: true,
+            chat_input: String::new(),
+            chat_seen: 0,
+            ctx: cc.egui_ctx.clone(),
         };
         app.engine.tick(&app.profile, true);
         if !app.settings.first_run_done {
@@ -383,6 +396,7 @@ impl AstroApp {
                 .into_iter()
                 .map(|(plugin, id, label)| ActionInfo { id, label, plugin })
                 .collect(),
+            chat: self.services.chat.last(40),
             destinations: {
                 let st = self.engine.relay_statuses();
                 self.profile
@@ -540,6 +554,16 @@ impl AstroApp {
                 let e = astro_core::alerts::AlertEvent::new(kind, user, amount, message);
                 // Filters (disabled kinds, minimum bits/raid size) and templates.
                 if let Some(e) = self.profile.alerts.prepare(e) {
+                    self.services.chat.push(astro_core::chat::ChatLine {
+                        kind: astro_core::chat::ChatKind::Alert,
+                        platform: "astrostream".into(),
+                        channel: String::new(),
+                        user: e.user.clone(),
+                        color: None,
+                        badges: Vec::new(),
+                        text: e.headline(i18n::lang()),
+                        at_ms: astro_core::chat::now_ms(),
+                    });
                     self.engine.push_alert(e.clone());
                     self.services.emit(Event::Alert { alert: e });
                 }
@@ -570,6 +594,11 @@ impl AstroApp {
                 self.mark_profile_dirty();
                 let profile = self.profile.clone();
                 if let Err(e) = self.engine.set_destination_live(&profile, id, on) {
+                    return Reply::err(e);
+                }
+            }
+            Command::AskAssistant { prompt } => {
+                if let Err(e) = self.ask_ai(&prompt) {
                     return Reply::err(e);
                 }
             }
@@ -677,6 +706,26 @@ impl AstroApp {
                 {
                     self.show_settings = !self.show_settings;
                 }
+                let unread = self.services.chat.total().saturating_sub(self.chat_seen);
+                let r = icon_button_sized(ui, icon::CHATS_CIRCLE, tr("chat"), self.show_chat, 34.0);
+                if unread > 0 && !self.show_chat {
+                    let c = r.rect.right_top() + vec2(-6.0, 6.0);
+                    ui.painter().circle_filled(c, 7.0, ACCENT);
+                    ui.painter().text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        if unread > 9 {
+                            "9+".to_string()
+                        } else {
+                            unread.to_string()
+                        },
+                        FontId::new(9.0, bold()),
+                        Color32::WHITE,
+                    );
+                }
+                if r.clicked() {
+                    self.show_chat = !self.show_chat;
+                }
                 ui.add_space(4.0);
 
                 // Go live
@@ -696,23 +745,13 @@ impl AstroApp {
                 } else {
                     (ACCENT, ACCENT2)
                 };
-                if primary_button(
-                    ui,
-                    &label,
-                    if live {
-                        icon::BROADCAST
+                if primary_button(ui, &label, icon::BROADCAST, vec2(150.0, 36.0), colors)
+                    .on_hover_text(if live {
+                        tr("end_stream")
                     } else {
-                        icon::BROADCAST
-                    },
-                    vec2(150.0, 36.0),
-                    colors,
-                )
-                .on_hover_text(if live {
-                    tr("end_stream")
-                } else {
-                    tr("go_live")
-                })
-                .clicked()
+                        tr("go_live")
+                    })
+                    .clicked()
                 {
                     self.toggle_stream();
                 }
@@ -1020,6 +1059,15 @@ impl AstroApp {
     }
 
     fn handle_program_events(&mut self) {
+        let caption = self.engine.captions.lock().clone();
+        if caption != self.last_caption {
+            if !caption.is_empty() {
+                self.services.emit(Event::Caption {
+                    text: caption.clone(),
+                });
+            }
+            self.last_caption = caption;
+        }
         let changed = {
             let mut s = self.engine.shared.write();
             std::mem::take(&mut s.program_changed)
@@ -1109,6 +1157,20 @@ impl eframe::App for AstroApp {
             .show_separator_line(false)
             .show(ui, |ui| scenes::show(self, ui));
 
+        let mut show_chat = self.show_chat;
+        egui::Panel::right("chat")
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin {
+                left: 6,
+                right: 12,
+                top: 4,
+                bottom: 4,
+            }))
+            .resizable(false)
+            .exact_size(310.0)
+            .show_separator_line(false)
+            .show_collapsible(ui, &mut show_chat, |ui| chat::show(self, ui));
+        self.show_chat = show_chat;
+
         let mut show_props = self.show_props && self.selected.is_some();
         egui::Panel::right("props")
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin {
@@ -1152,8 +1214,4 @@ impl eframe::App for AstroApp {
         // Give ffmpeg a moment to finalise recordings.
         std::thread::sleep(Duration::from_millis(300));
     }
-}
-
-pub fn lang_label() -> &'static str {
-    i18n::lang().native_name()
 }

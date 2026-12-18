@@ -1,6 +1,7 @@
 //! GPU compositor (wgpu): draws scenes, transitions and both canvases, and
 //! converts the output to NV12 on the GPU so the CPU readback for the
 //! encoder is only 1.5 bytes per pixel.
+#![allow(dead_code)] // some accessors exist for diagnostics and tests
 
 use super::frames::{CanvasFrame, Frame, OutputFrames, PixFmt, Slots};
 use astro_core::model::{Id, Rect};
@@ -279,7 +280,8 @@ impl Compositor {
         }
     }
 
-    /// Creates a compositor on its own headless device (tests, fallback).
+    /// Creates a compositor on its own headless device (tests).
+    #[cfg(test)]
     pub fn headless() -> Option<Self> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());

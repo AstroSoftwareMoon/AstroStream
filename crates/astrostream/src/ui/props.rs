@@ -202,7 +202,10 @@ pub fn show(app: &mut AstroApp, ui: &mut egui::Ui) {
                     toggle(ui, &mut source.filters.mirror);
                     ui.label(tr("mirror"));
                 });
-                if matches!(source.kind, SourceKind::Camera { .. }) {
+                if matches!(
+                    source.kind,
+                    SourceKind::Camera { .. } | SourceKind::Image { .. }
+                ) {
                     ui.add_space(8.0);
                     section_title(ui, tr("virtual_bg"));
                     let cur = match &source.filters.background {

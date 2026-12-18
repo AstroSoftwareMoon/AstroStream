@@ -5,6 +5,7 @@
 //! second of wall time. Every capture device is resampled onto that clock
 //! (see `astro_core::audio::resync`), and the video writer uses the same wall
 //! clock, so audio and video can't drift apart.
+#![allow(dead_code)] // some accessors exist for diagnostics and tests
 
 use astro_core::audio::meter::MeterReading;
 use astro_core::audio::mixer::{MixOutput, SourceProcessor, TrackMixer};
@@ -365,8 +366,16 @@ fn mixer_thread(shared: Arc<Shared>) {
         processors.retain(|id, _| config.iter().any(|s| s.id == *id));
         blocks.retain(|id, _| config.iter().any(|s| s.id == *id));
 
+        // Effects bus (alert sounds) → main track and monitor.
+        let fx_real = match shared.fx.lock().as_ref() {
+            Some(b) => b.lock().pull(&mut fx_block),
+            None => false,
+        };
         mixer.mix(
-            config.iter().filter_map(|s| Some((s, blocks.get(&s.id)?))),
+            config
+                .iter()
+                .filter_map(|s| Some((s, blocks.get(&s.id)?)))
+                .chain(fx_real.then_some((&fx_cfg, &fx_block))),
             &mut out,
         );
 
@@ -683,4 +692,35 @@ fn start_monitor(device: &str) -> Result<(cpal::Stream, Buf), String> {
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chime_is_audible_and_bounded() {
+        let s = chime_samples(1.0);
+        assert_eq!(s.len() % 2, 0);
+        let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.2 && peak <= 1.0, "peak {peak}");
+    }
+
+    /// Alert sounds must reach the recorded/streamed main track.
+    #[test]
+    fn effects_bus_reaches_track_one() {
+        let mut engine = AudioEngine::new();
+        let (_, rx) = engine.add_sink(0);
+        engine.sound_player().chime(0.0);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut heard = 0.0f32;
+        while std::time::Instant::now() < deadline && heard < 0.1 {
+            if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
+                for b in bytes.chunks_exact(4) {
+                    heard = heard.max(f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs());
+                }
+            }
+        }
+        assert!(heard > 0.1, "chime not mixed into track 1 (peak {heard})");
+    }
 }

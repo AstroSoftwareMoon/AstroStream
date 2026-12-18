@@ -75,6 +75,10 @@ pub enum Command {
         #[serde(default)]
         live: Option<bool>,
     },
+    /// Ask the AI assistant; the answer appears in the chat panel.
+    AskAssistant {
+        prompt: String,
+    },
     /// Run an action registered by a plugin.
     RunAction {
         action: String,
@@ -87,16 +91,37 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    SceneChanged { scene: String },
-    PreviewChanged { scene: String },
+    SceneChanged {
+        scene: String,
+    },
+    PreviewChanged {
+        scene: String,
+    },
     StreamStarted,
     StreamStopped,
-    RecordingStarted { path: String },
-    RecordingStopped { path: String },
-    Alert { alert: crate::alerts::AlertEvent },
-    ChatMessage { user: String, text: String },
-    ActionTriggered { action: String },
-    Caption { text: String },
+    RecordingStarted {
+        path: String,
+    },
+    RecordingStopped {
+        path: String,
+    },
+    Alert {
+        alert: crate::alerts::AlertEvent,
+    },
+    ChatMessage {
+        user: String,
+        text: String,
+        #[serde(default)]
+        platform: String,
+        #[serde(default)]
+        channel: String,
+    },
+    ActionTriggered {
+        action: String,
+    },
+    Caption {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -139,6 +164,9 @@ pub struct StateSnapshot {
     pub actions: Vec<ActionInfo>,
     #[serde(default)]
     pub destinations: Vec<DestinationInfo>,
+    /// Recent chat (viewer messages, alerts, assistant replies).
+    #[serde(default)]
+    pub chat: Vec<crate::chat::ChatLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

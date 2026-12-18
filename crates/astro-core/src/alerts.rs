@@ -167,7 +167,12 @@ impl AlertQueue {
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrcEvent {
     Alert(AlertEvent),
-    Chat { user: String, text: String },
+    Chat {
+        user: String,
+        text: String,
+        color: Option<[u8; 3]>,
+        badges: Vec<String>,
+    },
     Ping(String),
     Other,
 }
@@ -270,6 +275,29 @@ pub fn parse_twitch_irc(line: &str) -> IrcEvent {
             IrcEvent::Chat {
                 user: display,
                 text: trailing.unwrap_or_default(),
+                color: tags
+                    .get("color")
+                    .and_then(|c| crate::chat::parse_hex_color(c)),
+                badges: tags
+                    .get("badges")
+                    .map(|b| {
+                        b.split(',')
+                            .filter_map(|x| {
+                                let name = x.split('/').next()?;
+                                Some(
+                                    match name {
+                                        "broadcaster" => "broadcaster",
+                                        "moderator" => "mod",
+                                        "vip" => "vip",
+                                        "subscriber" | "founder" => "sub",
+                                        _ => return None,
+                                    }
+                                    .to_string(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }
         }
         _ => IrcEvent::Other,
@@ -346,9 +374,23 @@ mod tests {
             parse_twitch_irc("@display-name=Ana :ana!ana@ana.tmi.twitch.tv PRIVMSG #astro :hola!"),
             IrcEvent::Chat {
                 user: "Ana".into(),
-                text: "hola!".into()
+                text: "hola!".into(),
+                color: None,
+                badges: vec![]
             }
         );
+    }
+
+    #[test]
+    fn chat_colors_and_badges() {
+        let l = "@badges=moderator/1,subscriber/12;color=#1E90FF;display-name=Mod :m!m@m.tmi.twitch.tv PRIVMSG #astro :hi";
+        match parse_twitch_irc(l) {
+            IrcEvent::Chat { color, badges, .. } => {
+                assert_eq!(color, Some([0x1e, 0x90, 0xff]));
+                assert_eq!(badges, vec!["mod", "sub"]);
+            }
+            e => panic!("{e:?}"),
+        }
     }
 
     #[test]

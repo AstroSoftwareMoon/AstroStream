@@ -1,13 +1,27 @@
 //! Background services that talk to the app through commands and events:
 //! global hotkeys, the local control API + quick panel, plugins and the
-//! Twitch chat alert reader.
+//! Twitch chat reader (chat panel + alerts) and the AI assistant.
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn splits_channels() {
+        assert_eq!(
+            super::twitch_channels("Astro, #luna nova,astro"),
+            vec!["astro", "luna", "nova"]
+        );
+        assert!(super::twitch_channels("  ").is_empty());
+    }
+}
+
+pub mod ai;
 pub mod bundled;
 pub mod control;
 pub mod hotkeys;
 pub mod plugins;
 pub mod twitch;
 
+use astro_core::chat::{ChatLine, ChatLog};
 use astro_core::control::{Command, Event, Reply, StateSnapshot};
 use astro_core::settings::{Profile, Store};
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -29,14 +43,20 @@ pub struct Services {
     control: Option<control::ControlServer>,
     control_error: Option<String>,
     plugins: plugins::PluginHost,
-    twitch: Option<twitch::TwitchReader>,
+    twitch: Vec<twitch::TwitchReader>,
     applied: Option<Profile>,
+    chat_tx: Sender<ChatLine>,
+    chat_rx: Receiver<ChatLine>,
+    /// Unified chat feed (all platforms, alerts, assistant).
+    pub chat: ChatLog,
+    pub ai_busy: usize,
 }
 
 impl Services {
     pub fn start(profile: &Profile, store: &Store, ctx: egui::Context) -> Self {
         let (tx, rx) = unbounded();
         let (events_tx, events_rx) = unbounded();
+        let (chat_tx, chat_rx) = unbounded();
         let hotkeys = hotkeys::Hotkeys::new(tx.clone(), ctx.clone());
         bundled::install(&store.plugins_dir());
         let mut s = Self {
@@ -51,8 +71,12 @@ impl Services {
             control: None,
             control_error: None,
             plugins: plugins::PluginHost::default(),
-            twitch: None,
+            twitch: Vec::new(),
             applied: None,
+            chat_tx,
+            chat_rx,
+            chat: ChatLog::default(),
+            ai_busy: 0,
         };
         s.reconfigure(profile);
         s
@@ -95,22 +119,42 @@ impl Services {
             self.tx.clone(),
             self.ctx.clone(),
         );
-        let channel = p.alerts.twitch_channel.trim().to_ascii_lowercase();
-        let current = self
-            .twitch
-            .as_ref()
-            .map(|t| t.channel.clone())
-            .unwrap_or_default();
-        if channel != current {
-            self.twitch = (!channel.is_empty()).then(|| {
-                twitch::TwitchReader::start(&channel, self.tx.clone(), self.events_tx.clone())
-            });
+        // Several Twitch channels at once (comma separated), e.g. for collabs.
+        let wanted = twitch_channels(&p.alerts.twitch_channel);
+        let current: Vec<String> = self.twitch.iter().map(|t| t.channel.clone()).collect();
+        if wanted != current {
+            self.twitch = wanted
+                .iter()
+                .map(|c| {
+                    twitch::TwitchReader::start(
+                        c,
+                        self.tx.clone(),
+                        self.events_tx.clone(),
+                        self.chat_tx.clone(),
+                    )
+                })
+                .collect();
+            if !wanted.is_empty() {
+                self.chat
+                    .push(ChatLine::system(format!("Twitch: #{}", wanted.join(", #"))));
+            }
         }
         self.applied = Some(p.clone());
     }
 
+    /// A sender other parts of the app use to add lines to the chat feed.
+    pub fn chat_sender(&self) -> Sender<ChatLine> {
+        self.chat_tx.clone()
+    }
+
     /// Commands received since the last frame.
     pub fn poll(&mut self) -> Vec<Request> {
+        for line in self.chat_rx.try_iter().collect::<Vec<_>>() {
+            if line.platform == "ai" {
+                self.ai_busy = self.ai_busy.saturating_sub(1);
+            }
+            self.chat.push(line);
+        }
         for e in self.events_rx.try_iter().collect::<Vec<_>>() {
             self.plugins.broadcast(&e);
         }
@@ -150,16 +194,29 @@ impl Services {
 
     pub fn twitch_status(&self) -> String {
         self.twitch
-            .as_ref()
+            .iter()
             .map(|t| t.status.lock().clone())
-            .unwrap_or_default()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     pub fn shutdown(&mut self) {
         self.plugins.shutdown();
         self.control = None;
-        self.twitch = None;
+        self.twitch.clear();
     }
+}
+
+/// Splits "a, #b c" into ["a", "b", "c"] (lower-case, unique, max 5).
+pub fn twitch_channels(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for c in s.split(|c: char| c == ',' || c.is_whitespace()) {
+        let c = c.trim().trim_start_matches('#').to_ascii_lowercase();
+        if !c.is_empty() && !v.contains(&c) && v.len() < 5 {
+            v.push(c);
+        }
+    }
+    v
 }
 
 /// Opens a URL or folder with the system handler.

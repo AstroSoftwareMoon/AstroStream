@@ -545,9 +545,12 @@ fn remove_item(app: &mut AstroApp, item: Id) {
     app.mark_collection_dirty();
 }
 
+/// (item, source, name, icon, visible, locked, status) of one list row.
+type SourceRow = (Id, Id, String, &'static str, bool, bool, Option<String>);
+
 fn sources_list(app: &mut AstroApp, ui: &mut egui::Ui) {
     let scene = app.edited_scene();
-    let items: Vec<(Id, Id, String, &'static str, bool, bool, Option<String>)> = {
+    let items: Vec<SourceRow> = {
         let s = app.engine.shared.read();
         s.collection
             .scene(scene)

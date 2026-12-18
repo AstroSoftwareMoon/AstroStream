@@ -9,7 +9,9 @@
 
 pub mod alerts;
 pub mod audio;
+pub mod captions;
 pub mod capture;
+pub mod chat;
 pub mod control;
 pub mod encode;
 pub mod i18n;

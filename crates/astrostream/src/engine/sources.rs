@@ -1,6 +1,7 @@
 //! Runs video sources only while they are visible somewhere (program,
 //! preview, transitions), so an idle scene costs nothing — OBS keeps every
 //! source of every scene alive.
+#![allow(dead_code)] // some accessors exist for diagnostics and tests
 
 use super::frames::{Frame, PixFmt, Slots, SourceSlot};
 use crate::platform;
@@ -197,7 +198,40 @@ fn start(
                 Ok(img) => {
                     let img = img.to_rgba8();
                     let (w, h) = img.dimensions();
-                    slot.publish(Frame::rgba(w, h, img.into_raw()));
+                    let mut px = img.into_raw();
+                    // One-click background removal works on pictures too.
+                    if let Some(bg) = &s.filters.background {
+                        match super::segment::Segmenter::new() {
+                            Ok(mut seg) => {
+                                if let Ok(mask) = seg.infer(&px, w, h) {
+                                    let mask = mask.to_vec();
+                                    let bg_img = match bg {
+                                        astro_core::model::BackgroundMode::Image { path } => {
+                                            image::open(path).ok().map(|i| {
+                                                i.resize_to_fill(
+                                                    w,
+                                                    h,
+                                                    image::imageops::FilterType::Triangle,
+                                                )
+                                                .to_rgba8()
+                                            })
+                                        }
+                                        _ => None,
+                                    };
+                                    super::segment::apply(
+                                        &mut px,
+                                        w,
+                                        h,
+                                        &mask,
+                                        bg,
+                                        bg_img.as_ref(),
+                                    );
+                                }
+                            }
+                            Err(e) => *status.lock() = e,
+                        }
+                    }
+                    slot.publish(Frame::rgba(w, h, px));
                 }
                 Err(e) => {
                     *status.lock() = e.to_string();

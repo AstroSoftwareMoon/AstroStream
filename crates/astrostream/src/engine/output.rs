@@ -8,6 +8,7 @@
 //! * Streaming: one encoder writes MPEG-TS to stdout; AstroStream fans it out
 //!   to one lightweight `-c copy` relay per platform. Each relay reconnects
 //!   independently with backoff.
+#![allow(dead_code)] // some accessors exist for diagnostics and tests
 
 use super::audio::AudioEngine;
 use super::frames::OutputFrames;

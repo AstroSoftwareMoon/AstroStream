@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod browser;
+pub mod captions;
 pub mod compositor;
 pub mod frames;
 pub mod output;
@@ -66,6 +67,7 @@ pub struct Engine {
     pub detected: Arc<Mutex<Option<Vec<EncoderKind>>>>,
     pub notices: Arc<Mutex<Vec<Notice>>>,
     pub last_recording: Arc<Mutex<Option<PathBuf>>>,
+    pub caption_worker: Option<captions::CaptionWorker>,
     last_sync: Instant,
 }
 
@@ -105,6 +107,7 @@ impl Engine {
             detected,
             notices: Arc::new(Mutex::new(Vec::new())),
             last_recording: Arc::new(Mutex::new(None)),
+            caption_worker: None,
             last_sync: Instant::now() - std::time::Duration::from_secs(10),
         }
     }
@@ -203,6 +206,40 @@ impl Engine {
             sounds: self.audio.sound_player(),
         };
         self.sources.sync(&sources, &active, &self.slots, &env);
+        // Live captions run only while a captions source is visible.
+        let want = sources
+            .iter()
+            .filter(|s| active.contains(&s.id))
+            .find_map(|s| match &s.kind {
+                astro_core::model::SourceKind::Captions {
+                    audio_source: Some(a),
+                    ..
+                } => Some(*a),
+                _ => None,
+            })
+            .map(|a| {
+                (
+                    a,
+                    profile.captions.model_path.clone(),
+                    profile.captions.language.clone(),
+                )
+            });
+        if want.as_ref() != self.caption_worker.as_ref().map(|w| &w.key) {
+            self.caption_worker = None;
+            self.audio.set_caption_tap(None);
+            self.captions.lock().clear();
+            if let Some((audio_id, model, lang)) = want {
+                let (tx, rx) = crossbeam_channel::bounded(500);
+                self.audio.set_caption_tap(Some((audio_id, tx)));
+                self.caption_worker = Some(captions::CaptionWorker::start(
+                    audio_id,
+                    model,
+                    lang,
+                    rx,
+                    self.captions.clone(),
+                ));
+            }
+        }
         self.audio.sync(&audio, &profile.monitor_device);
         self.alert_duration.store(
             profile.alerts.duration_ms,

@@ -172,6 +172,87 @@ impl Default for CaptionSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiProvider {
+    /// Local models through Ollama: nothing leaves this computer.
+    Ollama,
+    /// OpenAI (ChatGPT models).
+    OpenAi,
+    /// Anthropic (Claude models), through the official SDK.
+    Anthropic,
+    /// Any OpenAI-compatible server (LM Studio, llama.cpp, OpenRouter…).
+    Compatible,
+}
+
+impl AiProvider {
+    pub const ALL: [AiProvider; 4] = [
+        AiProvider::Ollama,
+        AiProvider::OpenAi,
+        AiProvider::Anthropic,
+        AiProvider::Compatible,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProvider::Ollama => "Ollama (local)",
+            AiProvider::OpenAi => "OpenAI / ChatGPT",
+            AiProvider::Anthropic => "Anthropic / Claude",
+            AiProvider::Compatible => "OpenAI-compatible (LM Studio…)",
+        }
+    }
+    pub fn default_url(self) -> &'static str {
+        match self {
+            AiProvider::Ollama => "http://127.0.0.1:11434",
+            AiProvider::OpenAi => "https://api.openai.com/v1",
+            AiProvider::Anthropic => "",
+            AiProvider::Compatible => "http://127.0.0.1:1234/v1",
+        }
+    }
+    /// Suggested model; every field stays editable.
+    pub fn default_model(self) -> &'static str {
+        match self {
+            AiProvider::Ollama => "llama3.2",
+            AiProvider::OpenAi => "",
+            AiProvider::Anthropic => "claude-opus-5-5",
+            AiProvider::Compatible => "",
+        }
+    }
+    pub fn needs_key(self) -> bool {
+        matches!(self, AiProvider::OpenAi | AiProvider::Anthropic)
+    }
+    pub fn is_local(self) -> bool {
+        matches!(self, AiProvider::Ollama)
+    }
+}
+
+/// The optional AI co-host. Off by default; keys stay in the local profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub enabled: bool,
+    pub provider: AiProvider,
+    pub model: String,
+    pub base_url: String,
+    pub api_key: String,
+    /// Extra instructions (personality, rules).
+    pub persona: String,
+    /// Recent chat lines included as context.
+    pub context_lines: usize,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: AiProvider::Ollama,
+            model: AiProvider::Ollama.default_model().into(),
+            base_url: AiProvider::Ollama.default_url().into(),
+            api_key: String::new(),
+            persona: String::new(),
+            context_lines: 40,
+        }
+    }
+}
+
 /// A profile: how to output. Shareable (keys can be stripped on export).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -190,6 +271,7 @@ pub struct Profile {
     pub plugins: Vec<String>,
     /// Monitoring output device (empty = default).
     pub monitor_device: String,
+    pub ai: AiSettings,
 }
 
 impl Default for Profile {
@@ -207,6 +289,7 @@ impl Default for Profile {
             captions: CaptionSettings::default(),
             plugins: Vec::new(),
             monitor_device: String::new(),
+            ai: AiSettings::default(),
         }
     }
 }
@@ -219,6 +302,7 @@ impl Profile {
         if !include_keys {
             strip_keys(&mut p.destinations);
             p.control.token.clear();
+            p.ai.api_key.clear();
         }
         serde_json::to_string_pretty(&p).expect("profile serializes")
     }
@@ -429,9 +513,11 @@ mod tests {
         d.key = "live_secret".into();
         p.destinations.push(d);
         p.control.token = "tok".into();
+        p.ai.api_key = "sk-secret-ai".into();
         let shared = p.export_json(false);
         assert!(!shared.contains("live_secret"));
         assert!(!shared.contains("\"tok\""));
+        assert!(!shared.contains("sk-secret-ai"));
         assert!(p.export_json(true).contains("live_secret"));
         let back = Profile::from_json(&p.export_json(true)).unwrap();
         assert_eq!(back, p);
