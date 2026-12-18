@@ -89,6 +89,10 @@ pub struct Destination {
     pub key: String,
     pub enabled: bool,
     pub canvas: Canvas,
+    /// Own video bitrate for this destination (kbit/s). Destinations that
+    /// share canvas and bitrate share one encoder.
+    #[serde(default)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 impl Destination {
@@ -101,6 +105,7 @@ impl Destination {
             key: String::new(),
             enabled: true,
             canvas: platform.default_canvas(),
+            bitrate_kbps: None,
         }
     }
 
@@ -146,6 +151,23 @@ pub fn redact_url(text: &str, key: &str) -> String {
     text.replace(key, "••••••")
 }
 
+/// Groups destinations that can share one encode: same canvas and same
+/// effective bitrate. `default_kbps(canvas)` gives the profile bitrate.
+pub fn encoder_groups(
+    dests: &[Destination],
+    default_kbps: impl Fn(Canvas) -> u32,
+) -> Vec<(Canvas, u32, Vec<Destination>)> {
+    let mut groups: Vec<(Canvas, u32, Vec<Destination>)> = Vec::new();
+    for d in dests {
+        let kbps = d.bitrate_kbps.unwrap_or_else(|| default_kbps(d.canvas));
+        match groups.iter_mut().find(|g| g.0 == d.canvas && g.1 == kbps) {
+            Some(g) => g.2.push(d.clone()),
+            None => groups.push((d.canvas, kbps, vec![d.clone()])),
+        }
+    }
+    groups
+}
+
 /// Removes stream keys (for exporting a profile to share it).
 pub fn strip_keys(dests: &mut [Destination]) {
     for d in dests {
@@ -182,6 +204,27 @@ mod tests {
         let mut c = Destination::new(Platform::Custom);
         c.server = "rtmp://localhost/live/stream".into();
         assert!(c.validate().is_ok(), "custom URLs may embed the key");
+    }
+
+    #[test]
+    fn groups_share_encoders() {
+        let mut a = Destination::new(Platform::Twitch);
+        let b = Destination::new(Platform::YouTube);
+        let mut c = Destination::new(Platform::Kick);
+        let t = Destination::new(Platform::TikTok);
+        a.bitrate_kbps = Some(6000); // same as default → shares with YouTube
+        c.bitrate_kbps = Some(8000);
+        let g = encoder_groups(&[a, b, c, t], |cv| {
+            if cv == Canvas::Landscape {
+                6000
+            } else {
+                4500
+            }
+        });
+        assert_eq!(g.len(), 3);
+        assert_eq!((g[0].0, g[0].1, g[0].2.len()), (Canvas::Landscape, 6000, 2));
+        assert_eq!((g[1].1, g[1].2.len()), (8000, 1));
+        assert_eq!((g[2].0, g[2].1), (Canvas::Portrait, 4500));
     }
 
     #[test]

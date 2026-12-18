@@ -383,6 +383,32 @@ impl AstroApp {
                 .into_iter()
                 .map(|(plugin, id, label)| ActionInfo { id, label, plugin })
                 .collect(),
+            destinations: {
+                let st = self.engine.relay_statuses();
+                self.profile
+                    .destinations
+                    .iter()
+                    .map(|d| {
+                        let s = st.iter().find(|s| s.id == d.id);
+                        use crate::engine::output::RelayState::*;
+                        astro_core::control::DestinationInfo {
+                            id: d.id,
+                            name: d.name.clone(),
+                            platform: d.platform.label().into(),
+                            enabled: d.enabled,
+                            state: match s.map(|s| &s.state) {
+                                None => "off",
+                                Some(Connecting) => "connecting",
+                                Some(Live) => "live",
+                                Some(Reconnecting { .. }) => "reconnecting",
+                                Some(Stopped) => "stopped",
+                            }
+                            .into(),
+                            bitrate_kbps: s.map(|s| s.bitrate_kbps).unwrap_or(0.0),
+                        }
+                    })
+                    .collect()
+            },
         }
     }
 
@@ -520,6 +546,35 @@ impl AstroApp {
                 self.engine.push_alert(e.clone());
                 self.services.emit(Event::Alert { alert: e });
             }
+            Command::SetDestination { destination, live } => {
+                let id = resolve(
+                    &destination,
+                    self.profile
+                        .destinations
+                        .iter()
+                        .map(|d| (d.id, d.name.as_str())),
+                );
+                let Some(id) = id else {
+                    return Reply::err(format!("unknown destination {destination}"));
+                };
+                let currently = if self.engine.is_streaming() {
+                    self.engine.relay_statuses().iter().any(|s| s.id == id)
+                } else {
+                    self.profile
+                        .destinations
+                        .iter()
+                        .any(|d| d.id == id && d.enabled)
+                };
+                let on = live.unwrap_or(!currently);
+                if let Some(d) = self.profile.destinations.iter_mut().find(|d| d.id == id) {
+                    d.enabled = on;
+                }
+                self.mark_profile_dirty();
+                let profile = self.profile.clone();
+                if let Err(e) = self.engine.set_destination_live(&profile, id, on) {
+                    return Reply::err(e);
+                }
+            }
             Command::RunAction { action } => {
                 if !self.services.run_action(&action) {
                     return Reply::err(format!("unknown action {action}"));
@@ -629,7 +684,11 @@ impl AstroApp {
                 // Go live
                 let live = self.engine.is_streaming();
                 let label = if live {
-                    let secs = self.engine.streams[0].started.elapsed().as_secs();
+                    let secs = self
+                        .engine
+                        .stream_started()
+                        .map(|t| t.elapsed().as_secs())
+                        .unwrap_or(0);
                     format!("{}  {}", tr("live"), clock(secs))
                 } else {
                     tr("go_live").to_string()
@@ -659,6 +718,25 @@ impl AstroApp {
                 {
                     self.toggle_stream();
                 }
+                // Multistream: every destination, its status and a live switch.
+                let dests = &self.profile.destinations;
+                let live_n = self.engine.relay_statuses().len();
+                let enabled_n = dests.iter().filter(|d| d.enabled).count();
+                let chip = if live {
+                    format!("{live_n}")
+                } else {
+                    format!("{enabled_n}")
+                };
+                let r = pill_button(
+                    ui,
+                    &format!("{} {chip}", icon::GLOBE),
+                    false,
+                    vec2(60.0, 36.0),
+                )
+                .on_hover_text(tr("destinations"));
+                egui::Popup::menu(&r)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.multistream_menu(ui));
                 ui.add_space(6.0);
 
                 // Record
@@ -745,6 +823,93 @@ impl AstroApp {
                 self.stats_pill(ui);
             });
         });
+    }
+
+    fn multistream_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(380.0);
+        ui.label(RichText::new(tr("destinations")).font(FontId::new(15.0, bold())));
+        ui.add_space(4.0);
+        let statuses = self.engine.relay_statuses();
+        let live = self.engine.is_streaming();
+        let mut toggles = Vec::new();
+        for d in &self.profile.destinations {
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 20.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 5.0, rgb(d.platform.color()));
+                ui.label(RichText::new(&d.name).font(FontId::new(13.5, semibold())));
+                let kbps = d.bitrate_kbps.unwrap_or(match d.canvas {
+                    Canvas::Landscape => self.profile.stream.bitrate_kbps,
+                    Canvas::Portrait => self.profile.stream.vertical_bitrate_kbps,
+                });
+                let canvas = if d.canvas == Canvas::Landscape {
+                    "16:9"
+                } else {
+                    "9:16"
+                };
+                ui.label(
+                    RichText::new(format!("{canvas} · {kbps} kbps"))
+                        .color(TEXT_FAINT)
+                        .size(11.5),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let st = statuses.iter().find(|s| s.id == d.id);
+                    let mut on = if live { st.is_some() } else { d.enabled };
+                    if toggle(ui, &mut on).changed() {
+                        toggles.push((d.id, on));
+                    }
+                    if let Some(st) = st {
+                        use crate::engine::output::RelayState::*;
+                        let (t, c) = match &st.state {
+                            Live => (
+                                format!(
+                                    "{:.0} kb/s · {}",
+                                    st.bitrate_kbps,
+                                    clock(st.since.elapsed().as_secs())
+                                ),
+                                GREEN,
+                            ),
+                            Connecting => (tr("connecting").into(), YELLOW),
+                            Reconnecting { attempt, .. } => {
+                                (format!("{} #{attempt}", tr("reconnecting")), LIVE)
+                            }
+                            Stopped => (tr("stopped").into(), TEXT_DIM),
+                        };
+                        let resp = ui.label(
+                            RichText::new(format!("{} {t}", icon::CIRCLE))
+                                .color(c)
+                                .size(11.5),
+                        );
+                        if let Reconnecting { reason, .. } = &st.state {
+                            resp.on_hover_text(reason);
+                        }
+                    }
+                });
+            });
+        }
+        if self.profile.destinations.is_empty() {
+            ui.label(RichText::new(tr("err_no_destinations")).color(TEXT_DIM));
+        }
+        ui.separator();
+        if ui
+            .button(format!("{} {}", icon::PLUS, tr("add_destination")))
+            .clicked()
+        {
+            self.show_settings = true;
+            self.page = Page::Destinations;
+            ui.close();
+        }
+        for (id, on) in toggles {
+            if let Some(d) = self.profile.destinations.iter_mut().find(|d| d.id == id) {
+                d.enabled = on;
+            }
+            self.mark_profile_dirty();
+            if live {
+                if let Err(e) = self.engine.set_destination_live(&self.profile, id, on) {
+                    self.engine.notify(e, true);
+                }
+            }
+        }
     }
 
     fn stats_pill(&mut self, ui: &mut egui::Ui) {

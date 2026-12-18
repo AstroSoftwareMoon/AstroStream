@@ -496,12 +496,9 @@ fn destinations(app: &mut AstroApp, ui: &mut egui::Ui) {
             .size(12.0),
     );
     ui.add_space(8.0);
-    let statuses = app
-        .engine
-        .streams
-        .iter()
-        .flat_map(|s| s.relays())
-        .collect::<Vec<_>>();
+    let statuses = app.engine.relay_statuses();
+    let live = app.engine.is_streaming();
+    let mut hot = Vec::new();
     let mut remove = None;
     let vertical = app.profile.video.vertical_enabled;
     for (i, d) in app.profile.destinations.iter_mut().enumerate() {
@@ -520,7 +517,7 @@ fn destinations(app: &mut AstroApp, ui: &mut egui::Ui) {
                         .font(FontId::new(14.0, bold())),
                 );
                 ui.label(RichText::new(d.platform.label()).color(TEXT_DIM));
-                if let Some(st) = statuses.iter().find(|s| s.name == d.name) {
+                if let Some(st) = statuses.iter().find(|s| s.id == d.id) {
                     let (txt, c) = match &st.state {
                         crate::engine::output::RelayState::Live => (
                             format!("{} {:.0} kb/s", tr("connected"), st.bitrate_kbps),
@@ -551,7 +548,9 @@ fn destinations(app: &mut AstroApp, ui: &mut egui::Ui) {
                     if icon_button(ui, icon::TRASH, tr("delete"), false).clicked() {
                         remove = Some(i);
                     }
-                    toggle(ui, &mut d.enabled);
+                    if toggle(ui, &mut d.enabled).changed() && live {
+                        hot.push((d.id, d.enabled));
+                    }
                 });
             });
             ui.horizontal(|ui| {
@@ -605,7 +604,16 @@ fn destinations(app: &mut AstroApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
     }
     if let Some(i) = remove {
-        app.profile.destinations.remove(i);
+        let d = app.profile.destinations.remove(i);
+        if live {
+            hot.push((d.id, false));
+        }
+    }
+    for (id, on) in hot {
+        let profile = app.profile.clone();
+        if let Err(e) = app.engine.set_destination_live(&profile, id, on) {
+            app.engine.notify(e, true);
+        }
     }
     ui.add_space(4.0);
     section_title(ui, tr("add_destination"));

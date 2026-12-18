@@ -15,8 +15,9 @@ use astro_core::encode::{
     finalize_mp4_args, record_args, relay_args, stream_encoder_args, AudioInput, Container,
     EncoderKind, ProgressParser, RateControl, VideoEncode, VideoFormat,
 };
+use astro_core::model::Id;
 use astro_core::services::Destination;
-use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -47,11 +48,14 @@ pub enum RelayState {
 
 #[derive(Debug, Clone)]
 pub struct RelayStatus {
+    pub id: Id,
     pub name: String,
     pub platform: astro_core::services::Platform,
     pub state: RelayState,
     pub bitrate_kbps: f32,
     pub reconnects: u32,
+    /// When the current state began.
+    pub since: Instant,
 }
 
 /// One running encoder process with its feeders.
@@ -401,18 +405,36 @@ pub fn finalize_mp4(path: &Path) -> Result<(), String> {
 // ───────────────────────────── streaming ─────────────────────────────
 
 struct RelaySlot {
+    dest: Id,
     tx: Mutex<Option<Sender<Arc<Vec<u8>>>>>,
     status: Mutex<RelayStatus>,
     stop: AtomicBool,
     child: Mutex<Option<Child>>,
 }
 
+impl RelaySlot {
+    fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        *self.tx.lock() = None;
+        if let Some(mut c) = self.child.lock().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.status.lock().state = RelayState::Stopped;
+    }
+}
+
+type RelayList = Arc<Mutex<Vec<Arc<RelaySlot>>>>;
+
+/// One live encoder shared by every destination with the same canvas and
+/// bitrate. Destinations can be added and removed while it runs.
 pub struct Streaming {
     proc: Option<EncoderProc>,
-    relays: Vec<Arc<RelaySlot>>,
+    relays: RelayList,
     pub started: Instant,
     pub stats: Arc<Mutex<EncoderStats>>,
     pub canvas: usize,
+    pub kbps: u32,
     bytes: Arc<AtomicU64>,
 }
 
@@ -426,6 +448,30 @@ pub struct StreamRequest {
 
 const TS_CHUNK: usize = 188 * 32;
 
+fn spawn_relay(d: &Destination) -> Arc<RelaySlot> {
+    let slot = Arc::new(RelaySlot {
+        dest: d.id,
+        tx: Mutex::new(None),
+        status: Mutex::new(RelayStatus {
+            id: d.id,
+            name: d.name.clone(),
+            platform: d.platform,
+            state: RelayState::Connecting,
+            bitrate_kbps: 0.0,
+            reconnects: 0,
+            since: Instant::now(),
+        }),
+        stop: AtomicBool::new(false),
+        child: Mutex::new(None),
+    });
+    let (s, url) = (slot.clone(), d.url());
+    std::thread::Builder::new()
+        .name("relay".into())
+        .spawn(move || relay_supervisor(s, url))
+        .ok();
+    slot
+}
+
 impl Streaming {
     pub fn start(
         req: StreamRequest,
@@ -435,6 +481,10 @@ impl Streaming {
         if req.destinations.is_empty() {
             return Err("no destinations".into());
         }
+        let kbps = match req.encode.rate {
+            RateControl::Cbr(k) => k,
+            RateControl::Quality(_) => 0,
+        };
         let stats = Arc::new(Mutex::new(EncoderStats {
             encoder: req.encode.encoder.label().to_string(),
             ..Default::default()
@@ -450,31 +500,9 @@ impl Streaming {
             true,
         )?;
         let mut stdout = stdout.ok_or("encoder has no stdout")?;
-        let relays: Vec<Arc<RelaySlot>> = req
-            .destinations
-            .iter()
-            .map(|d| {
-                Arc::new(RelaySlot {
-                    tx: Mutex::new(None),
-                    status: Mutex::new(RelayStatus {
-                        name: d.name.clone(),
-                        platform: d.platform,
-                        state: RelayState::Connecting,
-                        bitrate_kbps: 0.0,
-                        reconnects: 0,
-                    }),
-                    stop: AtomicBool::new(false),
-                    child: Mutex::new(None),
-                })
-            })
-            .collect();
-        for (slot, dest) in relays.iter().zip(req.destinations.iter()) {
-            let (slot, url) = (slot.clone(), dest.url());
-            std::thread::Builder::new()
-                .name("relay".into())
-                .spawn(move || relay_supervisor(slot, url))
-                .map_err(|e| e.to_string())?;
-        }
+        let relays: RelayList = Arc::new(Mutex::new(
+            req.destinations.iter().map(spawn_relay).collect(),
+        ));
         let bytes = Arc::new(AtomicU64::new(0));
         {
             let relays = relays.clone();
@@ -489,25 +517,22 @@ impl Streaming {
                         }
                         bytes.fetch_add(TS_CHUNK as u64, Ordering::Relaxed);
                         let chunk = Arc::new(buf);
-                        for r in &relays {
+                        let list = relays.lock().clone();
+                        for r in &list {
                             let mut tx = r.tx.lock();
                             if let Some(t) = tx.as_ref() {
-                                match t.try_send(chunk.clone()) {
-                                    Ok(()) => {}
-                                    Err(TrySendError::Full(_))
-                                    | Err(TrySendError::Disconnected(_)) => {
-                                        // Network too slow or relay died: drop it,
-                                        // the supervisor reconnects.
-                                        *tx = None;
-                                        if let Some(c) = r.child.lock().as_mut() {
-                                            let _ = c.kill();
-                                        }
+                                if t.try_send(chunk.clone()).is_err() {
+                                    // Network too slow or relay died: drop it,
+                                    // its supervisor reconnects on its own.
+                                    *tx = None;
+                                    if let Some(c) = r.child.lock().as_mut() {
+                                        let _ = c.kill();
                                     }
                                 }
                             }
                         }
                     }
-                    for r in &relays {
+                    for r in relays.lock().iter() {
                         *r.tx.lock() = None;
                     }
                 })
@@ -519,12 +544,36 @@ impl Streaming {
             started: Instant::now(),
             stats,
             canvas: req.canvas,
+            kbps,
             bytes,
         })
     }
 
+    /// Starts sending to one more destination without touching the others.
+    pub fn add_destination(&self, d: &Destination) {
+        let mut list = self.relays.lock();
+        if !list.iter().any(|r| r.dest == d.id) {
+            list.push(spawn_relay(d));
+        }
+    }
+
+    /// Stops one destination; returns how many remain.
+    pub fn remove_destination(&self, id: Id) -> usize {
+        let mut list = self.relays.lock();
+        if let Some(pos) = list.iter().position(|r| r.dest == id) {
+            let r = list.remove(pos);
+            std::thread::spawn(move || r.shutdown());
+        }
+        list.len()
+    }
+
+    pub fn has_destination(&self, id: Id) -> bool {
+        self.relays.lock().iter().any(|r| r.dest == id)
+    }
+
     pub fn relays(&self) -> Vec<RelayStatus> {
         self.relays
+            .lock()
             .iter()
             .map(|r| r.status.lock().clone())
             .collect()
@@ -545,22 +594,17 @@ impl Streaming {
     }
 
     pub fn stop(mut self, audio: &AudioEngine, frames: &OutputFrames) {
-        for r in &self.relays {
+        let relays = std::mem::take(&mut *self.relays.lock());
+        for r in &relays {
             r.stop.store(true, Ordering::SeqCst);
         }
         if let Some(p) = self.proc.take() {
             p.finish(audio, frames, true);
         }
-        let relays = std::mem::take(&mut self.relays);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             for r in relays {
-                *r.tx.lock() = None;
-                if let Some(mut c) = r.child.lock().take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-                r.status.lock().state = RelayState::Stopped;
+                r.shutdown();
             }
         });
     }
@@ -606,8 +650,9 @@ fn relay_supervisor(slot: Arc<RelaySlot>, url: String) {
                     if astro_core::encode::is_progress_line(&line) {
                         if let Some(p) = parser.feed(&line) {
                             let mut st = slot.status.lock();
-                            if p.out_time_us > 0 {
+                            if p.out_time_us > 0 && st.state != RelayState::Live {
                                 st.state = RelayState::Live;
+                                st.since = Instant::now();
                             }
                             st.bitrate_kbps = p.bitrate_kbps;
                         }

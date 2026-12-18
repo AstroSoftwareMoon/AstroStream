@@ -68,6 +68,13 @@ pub enum Command {
         #[serde(default)]
         message: Option<String>,
     },
+    /// While live, start/stop streaming to one destination (name or id)
+    /// without touching the others. Toggles when `live` is omitted.
+    SetDestination {
+        destination: String,
+        #[serde(default)]
+        live: Option<bool>,
+    },
     /// Run an action registered by a plugin.
     RunAction {
         action: String,
@@ -130,6 +137,19 @@ pub struct StateSnapshot {
     pub record_seconds: u64,
     pub audio: Vec<AudioInfo>,
     pub actions: Vec<ActionInfo>,
+    #[serde(default)]
+    pub destinations: Vec<DestinationInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DestinationInfo {
+    pub id: u64,
+    pub name: String,
+    pub platform: String,
+    pub enabled: bool,
+    /// connecting / live / reconnecting / stopped / off
+    pub state: String,
+    pub bitrate_kbps: f32,
 }
 
 /// Reply to a command.

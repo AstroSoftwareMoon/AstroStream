@@ -384,51 +384,118 @@ impl Engine {
                 return Err(format!("{}: {}", d.name, astro_core::i18n::tr(k)));
             }
         }
-        let st = &profile.stream;
-        for canvas in [Canvas::Landscape, Canvas::Portrait] {
-            let group: Vec<_> = dests
-                .iter()
-                .filter(|d| d.canvas == canvas)
-                .cloned()
-                .collect();
-            if group.is_empty() {
-                continue;
-            }
-            if canvas == Canvas::Portrait && !profile.video.vertical_enabled {
-                self.stop_stream();
+        if !profile.video.vertical_enabled {
+            if let Some(d) = dests.iter().find(|d| d.canvas == Canvas::Portrait) {
                 return Err(format!(
                     "{}: {}",
-                    group[0].name,
+                    d.name,
                     astro_core::i18n::tr("vertical_enabled")
                 ));
             }
-            let kbps = if canvas == Canvas::Portrait {
-                st.vertical_bitrate_kbps
-            } else {
-                st.bitrate_kbps
-            };
-            let req = StreamRequest {
-                canvas: canvas.index(),
-                video: Self::canvas_format(profile, canvas),
-                encode: VideoEncode {
-                    encoder: self.encoder_for(st.encoder),
-                    codec: Codec::H264,
-                    preset: st.preset,
-                    rate: astro_core::encode::RateControl::Cbr(kbps),
-                    keyint_s: st.keyint_s,
-                },
-                audio_kbps: st.audio_kbps,
-                destinations: group,
-            };
-            match Streaming::start(req, &mut self.audio, self.outputs.clone()) {
-                Ok(s) => self.streams.push(s),
-                Err(e) => {
-                    self.stop_stream();
-                    return Err(e);
-                }
+        }
+        let st = &profile.stream;
+        let groups = astro_core::services::encoder_groups(&dests, |c| match c {
+            Canvas::Landscape => st.bitrate_kbps,
+            Canvas::Portrait => st.vertical_bitrate_kbps,
+        });
+        for (canvas, kbps, group) in groups {
+            if let Err(e) = self.start_group(profile, canvas, kbps, group) {
+                self.stop_stream();
+                return Err(e);
             }
         }
         Ok(())
+    }
+
+    fn start_group(
+        &mut self,
+        profile: &Profile,
+        canvas: Canvas,
+        kbps: u32,
+        group: Vec<astro_core::services::Destination>,
+    ) -> Result<(), String> {
+        let st = &profile.stream;
+        let req = StreamRequest {
+            canvas: canvas.index(),
+            video: Self::canvas_format(profile, canvas),
+            encode: VideoEncode {
+                encoder: self.encoder_for(st.encoder),
+                codec: Codec::H264,
+                preset: st.preset,
+                rate: astro_core::encode::RateControl::Cbr(kbps),
+                keyint_s: st.keyint_s,
+            },
+            audio_kbps: st.audio_kbps,
+            destinations: group,
+        };
+        let s = Streaming::start(req, &mut self.audio, self.outputs.clone())?;
+        self.streams.push(s);
+        Ok(())
+    }
+
+    /// While live: starts or stops a single destination without
+    /// interrupting the others. Destinations join the encoder that already
+    /// produces their canvas/bitrate, or get a new one.
+    pub fn set_destination_live(
+        &mut self,
+        profile: &Profile,
+        id: Id,
+        on: bool,
+    ) -> Result<(), String> {
+        if !self.is_streaming() {
+            return Ok(());
+        }
+        if on {
+            let Some(d) = profile.destinations.iter().find(|d| d.id == id).cloned() else {
+                return Err("unknown destination".into());
+            };
+            if let Err(k) = d.validate() {
+                return Err(format!("{}: {}", d.name, astro_core::i18n::tr(k)));
+            }
+            if d.canvas == Canvas::Portrait && !profile.video.vertical_enabled {
+                return Err(format!(
+                    "{}: {}",
+                    d.name,
+                    astro_core::i18n::tr("vertical_enabled")
+                ));
+            }
+            if self.streams.iter().any(|s| s.has_destination(id)) {
+                return Ok(());
+            }
+            let kbps = d.bitrate_kbps.unwrap_or(match d.canvas {
+                Canvas::Landscape => profile.stream.bitrate_kbps,
+                Canvas::Portrait => profile.stream.vertical_bitrate_kbps,
+            });
+            match self
+                .streams
+                .iter()
+                .find(|s| s.canvas == d.canvas.index() && s.kbps == kbps)
+            {
+                Some(s) => s.add_destination(&d),
+                None => self.start_group(profile, d.canvas, kbps, vec![d])?,
+            }
+        } else {
+            let mut empty = Vec::new();
+            for (i, s) in self.streams.iter().enumerate() {
+                if s.has_destination(id) && s.remove_destination(id) == 0 {
+                    empty.push(i);
+                }
+            }
+            for i in empty.into_iter().rev() {
+                let s = self.streams.remove(i);
+                s.stop(&self.audio, &self.outputs);
+            }
+        }
+        Ok(())
+    }
+
+    /// Status of every live destination.
+    pub fn relay_statuses(&self) -> Vec<output::RelayStatus> {
+        self.streams.iter().flat_map(|s| s.relays()).collect()
+    }
+
+    pub fn stream_started(&self) -> Option<Instant> {
+        self.streams.iter().map(|s| s.started).min()
     }
 
     pub fn stop_stream(&mut self) {

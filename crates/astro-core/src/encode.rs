@@ -472,8 +472,9 @@ pub fn stream_encoder_args(
 pub fn relay_args(url: &str) -> Vec<String> {
     let mut a = vec![
         s("-hide_banner"),
+        // Joining mid-GOP logs harmless decoder warnings; keep only errors.
         s("-loglevel"),
-        s("warning"),
+        s("error"),
         s("-nostdin"),
         s("-fflags"),
         s("+genpts+discardcorrupt"),

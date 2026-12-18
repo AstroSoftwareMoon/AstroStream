@@ -74,7 +74,7 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("connected", "Connected", "Conectado"),
     ("stopped", "Stopped", "Detenido"),
     ("failed", "Failed", "Error"),
-    ("dropped", "dropped", "perdidos"),
+    ("dropped", "skipped", "omitidos"),
     ("cpu", "CPU", "CPU"),
     // Panels
     ("scenes", "Scenes", "Escenas"),
