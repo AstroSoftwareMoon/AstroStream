@@ -122,54 +122,57 @@ pub fn show(app: &mut AstroApp, ctx: &egui::Context) {
                             })
                             .inner_margin(egui::Margin::same(14))
                             .show(ui, |ui| {
-                                ui.set_width(190.0);
-                                ui.set_min_height(size.y - 28.0);
-                                ui.label(
-                                    RichText::new(tr("settings")).font(FontId::new(20.0, bold())),
-                                );
-                                ui.add_space(10.0);
-                                for (page, ic, key) in PAGES {
-                                    let active = app.page == page;
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 34.0),
-                                        egui::Sense::click(),
+                                ui.vertical(|ui| {
+                                    ui.set_width(190.0);
+                                    ui.set_min_height(size.y - 28.0);
+                                    ui.label(
+                                        RichText::new(tr("settings"))
+                                            .font(FontId::new(20.0, bold())),
                                     );
-                                    let hover = ui.ctx().animate_bool_with_time(
-                                        resp.id,
-                                        resp.hovered(),
-                                        0.1,
-                                    );
-                                    let a = ui.ctx().animate_bool_with_time(
-                                        resp.id.with("a"),
-                                        active,
-                                        0.15,
-                                    );
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        CornerRadius::same(R_SM),
-                                        lerp(lerp(BG, CARD_HOVER, hover), CARD_ACTIVE, a),
-                                    );
-                                    ui.painter().text(
-                                        rect.left_center() + vec2(14.0, 0.0),
-                                        egui::Align2::CENTER_CENTER,
-                                        ic,
-                                        FontId::proportional(15.0),
-                                        if active { ACCENT } else { TEXT_DIM },
-                                    );
-                                    ui.painter().text(
-                                        rect.left_center() + vec2(30.0, 0.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        tr(key),
-                                        FontId::new(13.5, semibold()),
-                                        if active { TEXT } else { TEXT_DIM },
-                                    );
-                                    if resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        app.page = page;
+                                    ui.add_space(10.0);
+                                    for (page, ic, key) in PAGES {
+                                        let active = app.page == page;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 34.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let hover = ui.ctx().animate_bool_with_time(
+                                            resp.id,
+                                            resp.hovered(),
+                                            0.1,
+                                        );
+                                        let a = ui.ctx().animate_bool_with_time(
+                                            resp.id.with("a"),
+                                            active,
+                                            0.15,
+                                        );
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            CornerRadius::same(R_SM),
+                                            lerp(lerp(BG, CARD_HOVER, hover), CARD_ACTIVE, a),
+                                        );
+                                        ui.painter().text(
+                                            rect.left_center() + vec2(14.0, 0.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            ic,
+                                            FontId::proportional(15.0),
+                                            if active { ACCENT } else { TEXT_DIM },
+                                        );
+                                        ui.painter().text(
+                                            rect.left_center() + vec2(30.0, 0.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            tr(key),
+                                            FontId::new(13.5, semibold()),
+                                            if active { TEXT } else { TEXT_DIM },
+                                        );
+                                        if resp
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            app.page = page;
+                                        }
                                     }
-                                }
+                                });
                             });
                         // Content.
                         ui.vertical(|ui| {

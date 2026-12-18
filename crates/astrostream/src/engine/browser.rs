@@ -132,7 +132,13 @@ fn launch(exe: &std::path::Path, w: u32, h: u32) -> Result<(BrowserProc, u16), S
         std::process::id(),
         astro_core::model::new_id()
     ));
-    let mut child = crate::ffmpeg::command(exe)
+    let mut cmd = crate::ffmpeg::command(exe);
+    // The sandbox stays on for users; CI runners whose kernel blocks it
+    // can opt out explicitly.
+    if std::env::var_os("ASTRO_BROWSER_NO_SANDBOX").is_some() {
+        cmd.arg("--no-sandbox");
+    }
+    let mut child = cmd
         .args([
             "--headless=new".to_string(),
             "--remote-debugging-port=0".to_string(),

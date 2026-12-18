@@ -73,10 +73,9 @@ impl Block {
     /// Interleaved little-endian f32 bytes, the format fed to ffmpeg.
     pub fn write_interleaved_f32(&self, out: &mut Vec<u8>) {
         out.reserve(BLOCK * CHANNELS * 4);
-        for i in 0..BLOCK {
-            for c in 0..CHANNELS {
-                out.extend_from_slice(&self.ch[c][i].to_le_bytes());
-            }
+        for (l, r) in self.ch[0].iter().zip(self.ch[1].iter()) {
+            out.extend_from_slice(&l.to_le_bytes());
+            out.extend_from_slice(&r.to_le_bytes());
         }
     }
 }

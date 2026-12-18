@@ -1,0 +1,4 @@
+# Pinned so CI lints and builds the same way as local development.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

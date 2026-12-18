@@ -14,7 +14,7 @@ header{display:flex;align-items:center;gap:10px;margin-bottom:18px}
 h1{font-size:19px;margin:0;font-weight:800}
 .status{margin-left:auto;color:var(--dim);font-size:13px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
-button{border:0;border-radius:16px;padding:18px 12px;font:700 16px inherit;color:#fff;background:var(--card);cursor:pointer;transition:transform .08s,background .15s,box-shadow .2s}
+button{border:0;border-radius:16px;padding:18px 12px;font-family:inherit;font-weight:700;font-size:16px;color:#fff;background:var(--card);cursor:pointer;transition:transform .08s,background .15s,box-shadow .2s}
 button:active{transform:scale(.97)}
 .live{background:linear-gradient(90deg,var(--a),var(--b))}
 .live.on{background:var(--live);box-shadow:0 0 0 4px rgba(255,59,92,.25);animation:pulse 1.6s infinite}
@@ -34,6 +34,12 @@ h2{font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#606068;ma
 .mute.on{background:rgba(255,59,92,.2);color:var(--live)}
 .tr{background:linear-gradient(90deg,var(--a),var(--b));width:100%;margin-top:10px}
 .err{color:var(--live);font-size:13px;min-height:18px}
+.dest{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+.dest .n{flex:1;font-weight:600}.dest .s{color:var(--dim);font-size:12px}
+.sw{width:46px;height:28px;border-radius:14px;background:#3a3a40;position:relative;padding:0}
+.sw.on{background:var(--a)}.sw:after{content:'';position:absolute;top:4px;left:4px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s}.sw.on:after{left:22px}
+.chat{background:var(--panel);border-radius:14px;padding:10px 12px;max-height:320px;overflow:auto;font-size:14px}
+.chat div{padding:3px 0}.chat b{font-weight:700}.chat .al{color:var(--a);font-weight:700}.chat .ai{color:#c4a6ff}
 </style>
 </head>
 <body>
@@ -48,13 +54,17 @@ h2{font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#606068;ma
 <button class="tr" id="tr" style="display:none" onclick="cmd({cmd:'transition'})">Transition ➜</button>
 <h2 id="h-audio">Audio</h2>
 <div class="audio" id="audio"></div>
+<h2 id="h-dest">Destinations</h2>
+<div id="dests"></div>
+<h2 id="h-chat">Chat</h2>
+<div class="chat" id="chat"></div>
 <h2 id="h-actions" style="display:none">Actions</h2>
 <div class="scenes" id="actions"></div>
 <script>
 const token=new URLSearchParams(location.search).get('token')||'';
 const es=(navigator.language||'').startsWith('es');
-const T=es?{live:'Emitir',end:'Terminar',rec:'● Grabar',stop:'■ Detener',scenes:'Escenas',audio:'Audio',actions:'Acciones',mute:'Silenciar',muted:'Silenciado',tr:'Transición ➜',onair:'EN DIRECTO',idle:'Listo'}:{live:'Go Live',end:'End stream',rec:'● Record',stop:'■ Stop',scenes:'Scenes',audio:'Audio',actions:'Actions',mute:'Mute',muted:'Muted',tr:'Transition ➜',onair:'LIVE',idle:'Ready'};
-document.getElementById('h-scenes').textContent=T.scenes;document.getElementById('h-audio').textContent=T.audio;document.getElementById('h-actions').textContent=T.actions;document.getElementById('tr').textContent=T.tr;
+const T=es?{live:'Emitir',end:'Terminar',rec:'● Grabar',stop:'■ Detener',scenes:'Escenas',audio:'Audio',actions:'Acciones',mute:'Silenciar',muted:'Silenciado',tr:'Transición ➜',onair:'EN DIRECTO',idle:'Listo',dest:'Destinos',chat:'Chat'}:{live:'Go Live',end:'End stream',rec:'● Record',stop:'■ Stop',scenes:'Scenes',audio:'Audio',actions:'Actions',mute:'Mute',muted:'Muted',tr:'Transition ➜',onair:'LIVE',idle:'Ready',dest:'Destinations',chat:'Chat'};
+document.getElementById('h-scenes').textContent=T.scenes;document.getElementById('h-audio').textContent=T.audio;document.getElementById('h-actions').textContent=T.actions;document.getElementById('tr').textContent=T.tr;document.getElementById('h-dest').textContent=T.dest;document.getElementById('h-chat').textContent=T.chat;
 const pos=s=>{s=Math.max(0,s|0);const m=String(Math.floor(s/60)%60).padStart(2,'0'),x=String(s%60).padStart(2,'0'),h=Math.floor(s/3600);return (h?h+':':'')+m+':'+x};
 async function cmd(c){try{const r=await fetch('/api/command',{method:'POST',headers:{'X-Astro-Token':token,'Content-Type':'application/json'},body:JSON.stringify(c)});const j=await r.json();document.getElementById('err').textContent=j.ok?'':(j.error||'');refresh()}catch(e){document.getElementById('err').textContent=e}}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
@@ -72,6 +82,18 @@ async function refresh(){try{
  const au=document.getElementById('audio');au.replaceChildren();
  for(const a of s.audio){const row=el('div','ch');row.appendChild(el('span','n',a.name));const bar=el('div','bar'),i=el('i');i.style.width=Math.max(0,Math.min(100,(a.level_db+60)/60*100))+'%';bar.appendChild(i);row.appendChild(bar);
   const m=el('button','mute'+(a.muted?' on':''),a.muted?T.muted:T.mute);m.onclick=()=>cmd({cmd:'set_mute',source:String(a.id)});row.appendChild(m);au.appendChild(row)}
+ const ds=document.getElementById('dests');ds.replaceChildren();
+ for(const d of (s.destinations||[])){const row=el('div','dest');row.appendChild(el('span','n',d.name));
+  row.appendChild(el('span','s',d.state==='live'?Math.round(d.bitrate_kbps)+' kb/s':(d.state==='off'?'':d.state)));
+  const on=s.streaming?d.state!=='off':d.enabled;const b=el('button','sw'+(on?' on':''));b.onclick=()=>cmd({cmd:'set_destination',destination:String(d.id),live:!on});row.appendChild(b);ds.appendChild(row)}
+ const ch=document.getElementById('chat');const atBottom=ch.scrollTop+ch.clientHeight>=ch.scrollHeight-20;ch.replaceChildren();
+ for(const m of (s.chat||[])){const r=el('div');
+  if(m.kind==='alert'){r.appendChild(el('span','al','🔔 '+m.text))}
+  else if(m.kind==='assistant'){r.appendChild(el('span','ai','✦ '+m.text))}
+  else if(m.kind==='system'){continue}
+  else{const n=el('b',null,m.user+': ');const c=m.color||[255,105,180];n.style.color=`rgb(${c.join(',')})`;r.appendChild(n);r.appendChild(document.createTextNode(m.text))}
+  ch.appendChild(r)}
+ if(atBottom)ch.scrollTop=ch.scrollHeight;
  const ac=document.getElementById('actions');ac.replaceChildren();document.getElementById('h-actions').style.display=s.actions.length?'block':'none';
  for(const a of s.actions){const b=el('button','scene',a.label);b.onclick=()=>cmd({cmd:'run_action',action:a.id});ac.appendChild(b)}
 }catch(e){document.getElementById('status').textContent='offline'}}

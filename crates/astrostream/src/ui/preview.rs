@@ -46,7 +46,8 @@ pub fn show(app: &mut AstroApp, ui: &mut egui::Ui) {
         let before = t;
         ui.label(RichText::new(icon::ARROWS_LEFT_RIGHT).color(TEXT_DIM));
         for k in TransitionKind::ALL {
-            if pill_button(ui, transition_label(k), t.kind == k, vec2(78.0, 28.0)).clicked() {
+            let w = pill_width(ui, transition_label(k), 64.0);
+            if pill_button(ui, transition_label(k), t.kind == k, vec2(w, 28.0)).clicked() {
                 t.kind = k;
             }
         }
@@ -211,12 +212,15 @@ fn canvas_view(
         egui::StrokeKind::Outside,
     );
     if live {
-        let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(74.0, 22.0));
+        // Bottom-right, where overlays rarely are.
+        let label = format!("{} {}", icon::BROADCAST, tr("live"));
+        let bw = ui.painter().layout_no_wrap(label.clone(), FontId::new(11.0, bold()), Color32::WHITE).size().x + 20.0;
+        let badge = Rect::from_min_size(rect.max - vec2(bw + 10.0, 32.0), vec2(bw, 22.0));
         painter.rect_filled(badge, CornerRadius::same(255), LIVE);
         painter.text(
             badge.center(),
             egui::Align2::CENTER_CENTER,
-            format!("{} {}", icon::BROADCAST, tr("live")),
+            label,
             FontId::new(11.0, bold()),
             Color32::WHITE,
         );

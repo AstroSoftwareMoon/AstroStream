@@ -12,6 +12,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI kernels block Chrome's sandbox; real desktops keep it.
+  ASTRO_BROWSER_NO_SANDBOX: 1
 
 jobs:
   lint:

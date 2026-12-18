@@ -255,6 +255,12 @@ pub fn primary_button(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Width a pill needs for `text` (at least `min`).
+pub fn pill_width(ui: &Ui, text: &str, min: f32) -> f32 {
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.0, semibold()), TEXT);
+    (g.size().x + 26.0).max(min)
+}
+
 /// Rounded secondary pill button.
 pub fn pill_button(ui: &mut Ui, text: &str, active: bool, size: Vec2) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());

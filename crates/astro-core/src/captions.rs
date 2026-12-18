@@ -11,8 +11,9 @@ const FRAME: usize = RATE * 30 / 1000; // 30 ms analysis frames
 /// 48 kHz → 16 kHz by averaging groups of three samples (a simple low-pass
 /// that is plenty for speech recognition).
 pub fn downsample_48k(input: &[f32], out: &mut Vec<f32>) {
-    for c in input.chunks_exact(3) {
-        out.push((c[0] + c[1] + c[2]) / 3.0);
+    let (groups, _) = input.as_chunks::<3>();
+    for [a, b, c] in groups {
+        out.push((a + b + c) / 3.0);
     }
 }
 

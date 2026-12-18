@@ -107,7 +107,9 @@ Y ya está: sin registro y sin asistente. Las grabaciones van a `Vídeos/AstroSt
 | <img src="docs/images/studio.png" alt="Modo estudio"> | <img src="docs/images/alerts.png" alt="Ajustes de alertas"> |
 | **Modo estudio** — vista previa, transición, programa | **Alertas** — plantillas, filtros, sonidos, pruebas |
 | <img src="docs/images/ai.png" alt="Ajustes del asistente IA"> | <img src="docs/images/quick-panel.png" alt="Panel rápido en el móvil" height="420"> |
-| **Copiloto IA** — local o en la nube, tú eliges | **Panel rápido** — contrólalo desde el móvil |
+| **Copiloto IA** — local o en la nube, tú eliges | **Panel rápido** — escenas, audio, destinos y chat en el móvil |
+| <img src="docs/images/destinations.png" alt="Ajustes de destinos"> | <img src="docs/images/plugins.png" alt="Extensiones incluidas"> |
+| **Destinos** — un clic para Twitch + YouTube + Kick + TikTok | **Extensiones** — diez incluidas, se activan con un interruptor |
 
 ## Comparación honesta
 

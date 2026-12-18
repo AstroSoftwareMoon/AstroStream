@@ -110,7 +110,9 @@ That's it — no sign-up, no wizard. Your recordings go to `Videos/AstroStream`.
 | <img src="docs/images/studio.png" alt="Studio mode"> | <img src="docs/images/alerts.png" alt="Native alert settings with templates"> |
 | **Studio mode** — preview, transition, program | **Alerts** — templates, filters, sounds, test buttons |
 | <img src="docs/images/ai.png" alt="AI assistant settings"> | <img src="docs/images/quick-panel.png" alt="Quick panel on a phone" height="420"> |
-| **AI co-host** — local or cloud, your choice | **Quick panel** — control it from your phone |
+| **AI co-host** — local or cloud, your choice | **Quick panel** — scenes, audio, destinations and chat on your phone |
+| <img src="docs/images/destinations.png" alt="Destinations settings"> | <img src="docs/images/plugins.png" alt="Bundled extensions"> |
+| **Destinations** — one click for Twitch + YouTube + Kick + TikTok | **Extensions** — ten included, enable with one switch |
 
 ## Honest comparison
 
