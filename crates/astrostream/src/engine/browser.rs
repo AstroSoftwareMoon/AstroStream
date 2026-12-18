@@ -53,13 +53,15 @@ pub fn find_browser() -> Option<PathBuf> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
+        // Real binaries first: on some distros `chromium-browser` is only a
+        // launcher that asks to install a snap.
         for name in [
-            "chromium",
-            "chromium-browser",
             "google-chrome",
             "google-chrome-stable",
             "microsoft-edge",
             "brave-browser",
+            "chromium",
+            "chromium-browser",
         ] {
             for dir in std::env::split_paths(&path) {
                 candidates.push(dir.join(name));
@@ -163,17 +165,21 @@ fn launch(exe: &std::path::Path, w: u32, h: u32) -> Result<(BrowserProc, u16), S
         .map_err(|e| e.to_string())?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
     let (tx, rx) = crossbeam_channel::bounded(1);
+    let tail = std::sync::Arc::new(Mutex::new(String::new()));
+    let tail2 = tail.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Some(port) = parse_devtools_port(&line) {
                 let _ = tx.try_send(port);
+            } else if !line.contains("dbus") {
+                *tail2.lock() = line.chars().take(200).collect();
             }
         }
     });
     let proc = BrowserProc { child, profile };
     let port = rx
         .recv_timeout(Duration::from_secs(15))
-        .map_err(|_| "browser did not start".to_string())?;
+        .map_err(|_| format!("browser did not start ({}): {}", exe.display(), tail.lock()))?;
     Ok((proc, port))
 }
 
