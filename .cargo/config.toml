@@ -1,0 +1,4 @@
+[env]
+# Build whisper.cpp for a portable x86-64 baseline instead of -march=native,
+# so release binaries (and CI caches) run on any CPU.
+GGML_NATIVE = "OFF"

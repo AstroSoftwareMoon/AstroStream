@@ -47,6 +47,8 @@ jobs:
         shell: bash
         run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-portable
       - name: Build
         run: cargo build --release -p astrostream
       - name: Fetch ffmpeg (bundled so it works out of the box)
