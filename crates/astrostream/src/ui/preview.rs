@@ -139,7 +139,8 @@ fn canvas_view(
     let (cw, ch) = app.canvas_size(canvas);
     let fit =
         astro_core::layout::fit_rect(cw as f32, ch as f32, area.width(), area.height() - 26.0);
-    let rect = Rect::from_min_size(area.min + vec2(fit.x, fit.y + 26.0), vec2(fit.w, fit.h));
+    // Top-aligned, horizontally centred.
+    let rect = Rect::from_min_size(area.min + vec2(fit.x, 26.0), vec2(fit.w, fit.h));
     let painter = ui.painter_at(area.expand(2.0));
 
     // Header label.

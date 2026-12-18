@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            ffmpeg: ffmpeg-master-latest-win64-gpl
+            archive: zip
+          - name: linux-x64
+            os: ubuntu-22.04
+            ffmpeg: ffmpeg-master-latest-linux64-gpl
+            archive: tar.xz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev cmake clang
+      - name: libclang path (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p astrostream
+      - name: Fetch ffmpeg (bundled so it works out of the box)
+        shell: bash
+        run: |
+          url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${{ matrix.ffmpeg }}.${{ matrix.archive }}"
+          curl -sSfL -o "ffmpeg.${{ matrix.archive }}" "$url"
+          if [ "${{ matrix.archive }}" = "zip" ]; then unzip -q ffmpeg.zip; else tar -xf ffmpeg.tar.xz; fi
+      - name: Package
+        shell: bash
+        run: |
+          name="AstroStream-${TAG}-${{ matrix.name }}"
+          mkdir -p "$name/ffmpeg"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/astrostream.exe "$name/AstroStream.exe"
+            cp ${{ matrix.ffmpeg }}/bin/ffmpeg.exe ${{ matrix.ffmpeg }}/bin/ffprobe.exe "$name/ffmpeg/"
+          else
+            cp target/release/astrostream "$name/astrostream"
+            cp ${{ matrix.ffmpeg }}/bin/ffmpeg ${{ matrix.ffmpeg }}/bin/ffprobe "$name/ffmpeg/"
+            cp packaging/linux/astrostream.desktop packaging/linux/install.sh "$name/"
+            cp crates/astrostream/assets/icon-256.png "$name/astrostream.png"
+            chmod +x "$name/astrostream" "$name/install.sh"
+          fi
+          cp ${{ matrix.ffmpeg }}/LICENSE.txt "$name/ffmpeg/LICENSE.txt"
+          cp LICENSE README.md README.es.md THIRD_PARTY_NOTICES.md "$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.ASSET }}
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: AstroStream ${{ env.TAG }}
+          body_path: docs/release-notes.md
+          files: dist/*

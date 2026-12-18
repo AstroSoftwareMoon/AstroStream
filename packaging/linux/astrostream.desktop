@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AstroStream
+GenericName=Streaming & Recording Studio
+Comment=Free, light and private live streaming and screen recording
+Exec=astrostream
+Icon=astrostream
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=stream;record;obs;twitch;youtube;kick;tiktok;
+StartupWMClass=astrostream
