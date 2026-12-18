@@ -63,6 +63,11 @@ pub fn install(ctx: &egui::Context) {
     );
     add(&mut fonts, "inter-bold", crate::engine::text::FONT_BOLD);
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    add(
+        &mut fonts,
+        "noto-emoji",
+        epaint_default_fonts::NOTO_EMOJI_REGULAR,
+    );
     // The bundled Inter files have their Private-Use-Area glyphs stripped
     // (see assets/fonts/README.md) so they never shadow the Phosphor icons.
     let fallback: Vec<String> = fonts
@@ -78,7 +83,11 @@ pub fn install(ctx: &egui::Context) {
         (bold(), "inter-bold"),
         (semibold(), "inter-semibold"),
     ] {
-        let mut v = vec![main.to_string(), "phosphor".to_string()];
+        let mut v = vec![
+            main.to_string(),
+            "phosphor".to_string(),
+            "noto-emoji".to_string(),
+        ];
         v.extend(fallback.iter().cloned());
         fonts.families.insert(fam, v);
     }

@@ -1,0 +1,2 @@
+{"id":"webhook-alerts","name":"Webhook alerts","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Local endpoint (127.0.0.1:4460) that turns POSTed JSON into alerts — connect donation tools, bots or Stream Deck."}

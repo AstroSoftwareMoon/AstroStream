@@ -1,0 +1,2 @@
+{"id":"supporters","name":"Supporters log & credits","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Logs every alert to supporters.csv and adds a \"Credits\" button that writes this session's supporters to a text source called \"Credits\"."}

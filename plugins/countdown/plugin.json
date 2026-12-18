@@ -1,0 +1,2 @@
+{"id":"countdown","name":"Countdown","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"\"Starting soon\" timer in a text source called \"Countdown\". Buttons for 2, 5 and 10 minutes; switches scene when it ends."}

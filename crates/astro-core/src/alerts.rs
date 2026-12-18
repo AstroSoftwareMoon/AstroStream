@@ -20,6 +20,20 @@ pub enum AlertKind {
 }
 
 impl AlertKind {
+    /// Translation key of the kind's name.
+    pub fn key(self) -> &'static str {
+        match self {
+            AlertKind::Follow => "alert_follow",
+            AlertKind::Subscribe => "alert_subscribe",
+            AlertKind::Resubscribe => "alert_resubscribe",
+            AlertKind::GiftSub => "alert_gift_sub",
+            AlertKind::Raid => "alert_raid",
+            AlertKind::Cheer => "alert_cheer",
+            AlertKind::Donation => "alert_donation",
+            AlertKind::Custom => "alert_custom",
+        }
+    }
+
     pub const ALL: [AlertKind; 8] = [
         AlertKind::Follow,
         AlertKind::Subscribe,
@@ -40,11 +54,39 @@ pub struct AlertEvent {
     pub amount: Option<u32>,
     #[serde(default)]
     pub message: Option<String>,
+    /// Pre-rendered headline (from a user template); None = default text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+}
+
+/// Fills `{user}`, `{amount}` and `{message}` in a template.
+pub fn apply_template(t: &str, e: &AlertEvent) -> String {
+    t.replace("{user}", &e.user)
+        .replace("{amount}", &e.amount.unwrap_or(1).to_string())
+        .replace("{message}", e.message.as_deref().unwrap_or(""))
 }
 
 impl AlertEvent {
+    pub fn new(
+        kind: AlertKind,
+        user: impl Into<String>,
+        amount: Option<u32>,
+        message: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            user: user.into(),
+            amount,
+            message,
+            headline: None,
+        }
+    }
+
     /// Headline shown on stream, in the UI language.
     pub fn headline(&self, lang: crate::i18n::Lang) -> String {
+        if let Some(h) = &self.headline {
+            return h.clone();
+        }
         use crate::i18n::Lang::*;
         let u = &self.user;
         let n = self.amount.unwrap_or(1);
@@ -202,6 +244,7 @@ pub fn parse_twitch_irc(line: &str) -> IrcEvent {
                         user,
                         amount: num("msg-param-viewerCount"),
                         message: None,
+                        headline: None,
                     });
                 }
                 _ => return IrcEvent::Other,
@@ -211,6 +254,7 @@ pub fn parse_twitch_irc(line: &str) -> IrcEvent {
                 user: display,
                 amount,
                 message: trailing,
+                headline: None,
             })
         }
         "PRIVMSG" => {
@@ -220,6 +264,7 @@ pub fn parse_twitch_irc(line: &str) -> IrcEvent {
                     user: display,
                     amount: Some(bits),
                     message: trailing,
+                    headline: None,
                 });
             }
             IrcEvent::Chat {
@@ -256,7 +301,8 @@ mod tests {
                 kind: AlertKind::Subscribe,
                 user: "Luna".into(),
                 amount: None,
-                message: None
+                message: None,
+                headline: None,
             })
         );
         let resub = r"@display-name=Sol;msg-id=resub;msg-param-cumulative-months=14 :tmi.twitch.tv USERNOTICE #astro :Great\sstream!";
@@ -319,6 +365,7 @@ mod tests {
                 user: u.into(),
                 amount: None,
                 message: None,
+                headline: None,
             });
         }
         let (e, vis) = q.tick(0.0, 3000).unwrap();
@@ -338,6 +385,7 @@ mod tests {
             user: "X".into(),
             amount: Some(10),
             message: None,
+            headline: None,
         };
         assert!(e.headline(Lang::En).contains("raiding"));
         assert!(e.headline(Lang::Es).contains("raid"));

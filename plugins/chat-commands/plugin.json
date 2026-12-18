@@ -1,0 +1,2 @@
+{"id":"chat-commands","name":"Chat commands","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Lets you (and the users you list in config.json) control the stream from chat: !scene <name>, !brb, !back, !alert <text>."}

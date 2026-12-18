@@ -200,6 +200,7 @@ impl Engine {
             alerts: self.alerts.clone(),
             alert_duration_ms: self.alert_duration.clone(),
             captions: self.captions.clone(),
+            sounds: self.audio.sound_player(),
         };
         self.sources.sync(&sources, &active, &self.slots, &env);
         self.audio.sync(&audio, &profile.monitor_device);

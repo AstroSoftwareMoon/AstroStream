@@ -537,14 +537,12 @@ impl AstroApp {
                 amount,
                 message,
             } => {
-                let e = astro_core::alerts::AlertEvent {
-                    kind,
-                    user,
-                    amount,
-                    message,
-                };
-                self.engine.push_alert(e.clone());
-                self.services.emit(Event::Alert { alert: e });
+                let e = astro_core::alerts::AlertEvent::new(kind, user, amount, message);
+                // Filters (disabled kinds, minimum bits/raid size) and templates.
+                if let Some(e) = self.profile.alerts.prepare(e) {
+                    self.engine.push_alert(e.clone());
+                    self.services.emit(Event::Alert { alert: e });
+                }
             }
             Command::SetDestination { destination, live } => {
                 let id = resolve(

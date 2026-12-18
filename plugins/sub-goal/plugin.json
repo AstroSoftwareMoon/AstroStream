@@ -1,0 +1,2 @@
+{"id":"sub-goal","name":"Sub goal","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Counts subs, resubs and gifted subs from alerts and shows progress in a text source called \"Sub goal\"."}

@@ -1,0 +1,2 @@
+{"id":"now-playing","name":"Now playing","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Watches a text file written by your music player (Tuna, Snip, foobar2000…) and shows it in a text source called \"Now playing\"."}

@@ -1,0 +1,2 @@
+{"id":"uptime","name":"Live uptime","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Shows how long you've been live (and recording) in a text source called \"Uptime\"."}

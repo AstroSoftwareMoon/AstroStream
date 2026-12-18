@@ -146,8 +146,18 @@ pub struct AlertStyle {
     pub duration_ms: u32,
     /// Optional image shown above the text.
     pub image: Option<String>,
-    /// Optional sound file (wav/mp3/ogg) played on the monitor device.
+    /// Optional sound file (wav/mp3/ogg); the built-in chime when None.
     pub sound: Option<String>,
+    /// Play a sound with each alert (heard on stream and in recordings).
+    #[serde(default = "yes")]
+    pub sound_enabled: bool,
+    /// Alert sound volume in dB.
+    #[serde(default)]
+    pub volume_db: f32,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for AlertStyle {
@@ -157,6 +167,8 @@ impl Default for AlertStyle {
             duration_ms: 5000,
             image: None,
             sound: None,
+            sound_enabled: true,
+            volume_db: -6.0,
         }
     }
 }

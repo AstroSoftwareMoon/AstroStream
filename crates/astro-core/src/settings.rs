@@ -91,6 +91,35 @@ impl Default for StreamSettings {
 pub struct AlertSettings {
     pub twitch_channel: String,
     pub duration_ms: u32,
+    /// Alert kinds that are ignored.
+    pub disabled: Vec<crate::alerts::AlertKind>,
+    /// Custom headline per kind, with `{user}`, `{amount}`, `{message}`.
+    pub templates: Vec<(crate::alerts::AlertKind, String)>,
+    /// Ignore cheers below this many bits and raids below this many viewers.
+    pub min_amount: u32,
+}
+
+impl AlertSettings {
+    /// Applies filters and templates; None if the alert should be dropped.
+    pub fn prepare(&self, mut e: crate::alerts::AlertEvent) -> Option<crate::alerts::AlertEvent> {
+        use crate::alerts::AlertKind::*;
+        if self.disabled.contains(&e.kind) {
+            return None;
+        }
+        if matches!(e.kind, Cheer | Raid) && e.amount.unwrap_or(0) < self.min_amount {
+            return None;
+        }
+        if e.headline.is_none() {
+            if let Some((_, t)) = self
+                .templates
+                .iter()
+                .find(|(k, t)| *k == e.kind && !t.trim().is_empty())
+            {
+                e.headline = Some(crate::alerts::apply_template(t, &e));
+            }
+        }
+        Some(e)
+    }
 }
 
 impl Default for AlertSettings {
@@ -98,6 +127,9 @@ impl Default for AlertSettings {
         Self {
             twitch_channel: String::new(),
             duration_ms: 5000,
+            disabled: Vec::new(),
+            templates: Vec::new(),
+            min_amount: 0,
         }
     }
 }
@@ -453,6 +485,30 @@ mod tests {
         store.save_settings(&s).unwrap();
         assert!(store.load_settings().studio_mode);
         std::fs::remove_dir_all(&store.root).ok();
+    }
+
+    #[test]
+    fn alert_filters_and_templates() {
+        use crate::alerts::{AlertEvent, AlertKind};
+        let a = AlertSettings {
+            disabled: vec![AlertKind::Follow],
+            templates: vec![(AlertKind::Subscribe, "¡{user} entra al club!".into())],
+            min_amount: 100,
+            ..Default::default()
+        };
+        assert!(a
+            .prepare(AlertEvent::new(AlertKind::Follow, "x", None, None))
+            .is_none());
+        assert!(a
+            .prepare(AlertEvent::new(AlertKind::Cheer, "x", Some(50), None))
+            .is_none());
+        assert!(a
+            .prepare(AlertEvent::new(AlertKind::Cheer, "x", Some(500), None))
+            .is_some());
+        let s = a
+            .prepare(AlertEvent::new(AlertKind::Subscribe, "Luna", None, None))
+            .unwrap();
+        assert_eq!(s.headline.as_deref(), Some("¡Luna entra al club!"));
     }
 
     #[test]

@@ -19,6 +19,28 @@ fn font(bold: bool) -> &'static FontRef<'static> {
     }
 }
 
+fn emoji() -> &'static FontRef<'static> {
+    static E: OnceLock<FontRef<'static>> = OnceLock::new();
+    E.get_or_init(|| {
+        FontRef::try_from_slice(epaint_default_fonts::NOTO_EMOJI_REGULAR)
+            .expect("bundled emoji font")
+    })
+}
+
+/// Font that has a glyph for `ch`: Inter first, then Noto Emoji.
+fn font_for(ch: char, bold: bool) -> &'static FontRef<'static> {
+    let f = font(bold);
+    if ch.is_whitespace() || f.glyph_id(ch).0 != 0 {
+        return f;
+    }
+    let e = emoji();
+    if e.glyph_id(ch).0 != 0 {
+        e
+    } else {
+        f
+    }
+}
+
 /// Simple RGBA canvas with straight alpha and "over" blending.
 pub struct Canvas {
     pub w: u32,
@@ -128,21 +150,26 @@ impl Canvas {
 
 /// Lays out lines and returns (width, height, line height, ascent).
 pub fn measure(text: &str, size: f32, bold: bool) -> (f32, f32, f32, f32) {
-    let f = font(bold).as_scaled(PxScale::from(size));
+    let scale = PxScale::from(size);
+    let f = font(bold).as_scaled(scale);
     let line_h = f.height() + f.line_gap();
     let mut max_w: f32 = 0.0;
     let mut lines = 0;
     for line in text.split('\n') {
         lines += 1;
         let mut w = 0.0;
-        let mut prev = None;
+        let mut prev: Option<(ab_glyph::GlyphId, *const FontRef<'static>)> = None;
         for ch in line.chars() {
-            let id = f.glyph_id(ch);
-            if let Some(p) = prev {
-                w += f.kern(p, id);
+            let fr = font_for(ch, bold);
+            let sf = fr.as_scaled(scale);
+            let id = sf.glyph_id(ch);
+            if let Some((p, pf)) = prev {
+                if std::ptr::eq(pf, fr) {
+                    w += sf.kern(p, id);
+                }
             }
-            w += f.h_advance(id);
-            prev = Some(id);
+            w += sf.h_advance(id);
+            prev = Some((id, fr as *const _));
         }
         max_w = max_w.max(w);
     }
@@ -159,20 +186,24 @@ pub fn draw_text(
     bold: bool,
     color: [u8; 4],
 ) {
-    let fr = font(bold);
-    let f = fr.as_scaled(PxScale::from(size));
+    let scale = PxScale::from(size);
+    let f = font(bold).as_scaled(scale);
     let line_h = f.height() + f.line_gap();
     for (li, line) in text.split('\n').enumerate() {
         let mut caret = ab_glyph::point(x, y + f.ascent() + li as f32 * line_h);
-        let mut prev = None;
+        let mut prev: Option<(ab_glyph::GlyphId, *const FontRef<'static>)> = None;
         for ch in line.chars() {
-            let id = f.glyph_id(ch);
-            if let Some(p) = prev {
-                caret.x += f.kern(p, id);
+            let fr = font_for(ch, bold);
+            let sf = fr.as_scaled(scale);
+            let id = sf.glyph_id(ch);
+            if let Some((p, pf)) = prev {
+                if std::ptr::eq(pf, fr) {
+                    caret.x += sf.kern(p, id);
+                }
             }
-            let g = id.with_scale_and_position(PxScale::from(size), caret);
-            caret.x += f.h_advance(id);
-            prev = Some(id);
+            let g = id.with_scale_and_position(scale, caret);
+            caret.x += sf.h_advance(id);
+            prev = Some((id, fr as *const _));
             if let Some(o) = fr.outline_glyph(g) {
                 let b = o.px_bounds();
                 o.draw(|gx, gy, cov| {
@@ -190,7 +221,10 @@ pub fn draw_text(
 
 /// Renders a text source to a tightly sized RGBA frame.
 pub fn render_text(text: &str, style: &TextStyle) -> Frame {
-    let text = if text.is_empty() { " " } else { text };
+    if text.trim().is_empty() {
+        // Nothing to show: transparent, so no empty background pill.
+        return Frame::solid(2, 2, [0, 0, 0, 0]);
+    }
     let size = style.size.clamp(8.0, 400.0);
     let (tw, th, _, _) = measure(text, size, style.bold);
     let pad = if style.background[3] > 0 {
@@ -231,7 +265,8 @@ pub fn render_text(text: &str, style: &TextStyle) -> Frame {
 }
 
 /// Renders an alert card: gradient accent bar, optional image, headline and
-/// message.
+/// message. The frame is always 800×300 (stable layout); the card is drawn
+/// at the top and sized to its content.
 pub fn render_alert(
     headline: &str,
     message: Option<&str>,
@@ -240,74 +275,75 @@ pub fn render_alert(
 ) -> Frame {
     let (w, h) = (800u32, 300u32);
     let mut c = Canvas::new(w, h);
-    let img_h = if image.is_some() { 120.0 } else { 0.0 };
-    let card_y = img_h * 0.6;
-    let card_h = h as f32 - card_y - 10.0;
+    let message = message
+        .map(|m| m.chars().take(90).collect::<String>())
+        .filter(|m| !m.trim().is_empty());
+    let img_h = if image.is_some() { 110.0 } else { 0.0 };
+    let mut size = 44.0;
+    while size > 20.0 && measure(headline, size, true).0 > w as f32 - 90.0 {
+        size -= 2.0;
+    }
+    let mut ms = 26.0;
+    if let Some(m) = &message {
+        while ms > 15.0 && measure(m, ms, false).0 > w as f32 - 90.0 {
+            ms -= 1.0;
+        }
+    }
+    let pad = 26.0;
+    let text_h = size * 1.25 + if message.is_some() { ms * 1.5 } else { 0.0 };
+    let card_y = if img_h > 0.0 { img_h * 0.55 } else { 6.0 };
+    let card_h = (pad * 2.0 + text_h + if img_h > 0.0 { img_h * 0.45 } else { 0.0 })
+        .min(h as f32 - card_y - 8.0);
     c.rounded_rect(
-        10.0,
-        card_y + 6.0,
-        w as f32 - 20.0,
+        14.0,
+        card_y + 8.0,
+        w as f32 - 28.0,
         card_h,
-        28.0,
-        [0, 0, 0, 90],
+        26.0,
+        [0, 0, 0, 80],
     );
     c.rounded_rect(
         10.0,
         card_y,
         w as f32 - 20.0,
         card_h,
-        28.0,
-        [18, 18, 22, 235],
+        26.0,
+        [16, 16, 20, 240],
     );
     let accent2 = [
-        (accent[0] as u16 / 2 + 84) as u8,
+        (accent[0] as u16 / 2 + 70) as u8,
         (accent[1] as u16 / 3) as u8,
         255u8,
         accent[3],
     ];
-    c.gradient_rect(10.0, card_y, w as f32 - 20.0, 10.0, 5.0, accent, accent2);
+    c.gradient_rect(10.0, card_y, w as f32 - 20.0, 8.0, 4.0, accent, accent2);
     if let Some(img) = image {
-        let s = img_h as u32;
         let aspect = img.width() as f32 / img.height().max(1) as f32;
-        let iw = (s as f32 * aspect) as u32;
-        c.draw_image(img, ((w - iw) / 2) as i32, 0, iw, s);
+        let ih = img_h as u32;
+        let iw = (ih as f32 * aspect) as u32;
+        c.draw_image(img, ((w - iw.min(w)) / 2) as i32, 0, iw.min(w), ih);
     }
-    // Fit the headline in one line.
-    let mut size = 46.0;
-    while size > 20.0 && measure(headline, size, true).0 > w as f32 - 80.0 {
-        size -= 2.0;
-    }
+    let top = card_y + pad + if img_h > 0.0 { img_h * 0.45 } else { 0.0 };
     let (tw, _, _, _) = measure(headline, size, true);
-    let ty = card_y
-        + if message.is_some() {
-            40.0
-        } else {
-            (card_h - size * 1.2) / 2.0
-        };
     draw_text(
         &mut c,
         headline,
         (w as f32 - tw) / 2.0,
-        ty,
+        top,
         size,
         true,
         [255, 255, 255, 255],
     );
-    if let Some(m) = message {
-        let m: String = m.chars().take(90).collect();
-        let mut ms = 28.0;
-        while ms > 16.0 && measure(&m, ms, false).0 > w as f32 - 80.0 {
-            ms -= 1.0;
-        }
-        let (mw, _, _, _) = measure(&m, ms, false);
+    if let Some(m) = &message {
+        let (mw, _, _, _) = measure(m, ms, false);
         draw_text(
             &mut c,
-            &m,
+            m,
             (w as f32 - mw) / 2.0,
-            ty + size * 1.35,
+            top + size * 1.3,
             ms,
             false,
-            [210, 210, 220, 255],
+            [205, 205, 215, 255],
         );
     }
     c.into_frame()
@@ -330,6 +366,21 @@ mod tests {
     }
 
     #[test]
+    fn emoji_fall_back_and_empty_text_is_transparent() {
+        let with = measure("hi 💜", 40.0, false).0;
+        let without = measure("hi ", 40.0, false).0;
+        assert!(with > without + 10.0, "emoji has an advance");
+        let f = render_text(
+            "   ",
+            &TextStyle {
+                background: [255, 0, 0, 255],
+                ..Default::default()
+            },
+        );
+        assert!(f.data.iter().skip(3).step_by(4).all(|a| *a == 0));
+    }
+
+    #[test]
     fn multiline_is_taller() {
         let one = measure("a", 40.0, false).1;
         let two = measure("a\nb", 40.0, false).1;
@@ -346,7 +397,7 @@ mod tests {
         );
         assert_eq!((f.w, f.h), (800, 300));
         // Accent bar at the top-left of the card is pink.
-        let i = ((4 * 800 + 60) * 4) as usize;
+        let i = ((8 * 800 + 60) * 4) as usize;
         assert!(
             f.data[i] > 200 && f.data[i + 2] > 100,
             "{:?}",

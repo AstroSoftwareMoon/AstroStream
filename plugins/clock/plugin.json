@@ -1,0 +1,2 @@
+{"id":"clock","name":"Clock","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Keeps a text source called \"Clock\" showing the local time. Format in config.json."}

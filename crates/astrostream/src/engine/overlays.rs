@@ -39,6 +39,12 @@ pub fn alerts_worker(style: AlertStyle, env: SourceEnv, slot: Arc<SourceSlot>) -
                             image.as_ref(),
                         ));
                         shown = Some(key);
+                        if style.sound_enabled {
+                            match style.sound.as_deref().filter(|p| !p.is_empty()) {
+                                Some(path) => env.sounds.file(path, style.volume_db),
+                                None => env.sounds.chime(style.volume_db),
+                            }
+                        }
                     }
                     slot.set_anim(vis);
                 }

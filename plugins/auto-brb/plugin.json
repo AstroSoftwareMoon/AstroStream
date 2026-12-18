@@ -1,0 +1,2 @@
+{"id":"auto-brb","name":"Auto BRB","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Switches to the \"Be right back\" scene when you mute your microphone for a few seconds, and back when you unmute."}

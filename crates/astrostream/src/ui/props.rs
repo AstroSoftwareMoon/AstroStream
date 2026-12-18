@@ -435,6 +435,35 @@ fn kind_ui(app: &mut AstroApp, ui: &mut egui::Ui, kind: &mut SourceKind) {
                     style.image = None;
                 }
             });
+            ui.horizontal(|ui| {
+                toggle(ui, &mut style.sound_enabled);
+                ui.label(tr("alert_sound"));
+            });
+            if style.sound_enabled {
+                ui.horizontal(|ui| {
+                    let label = style
+                        .sound
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| tr("builtin_chime").to_string());
+                    if ui.button(format!("{} {label}", icon::MUSIC_NOTE)).clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Audio", &["wav", "mp3", "ogg", "flac", "m4a"])
+                            .pick_file()
+                        {
+                            style.sound = Some(p.to_string_lossy().into_owned());
+                        }
+                    }
+                    if style.sound.is_some() && icon_button(ui, icon::X, "", false).clicked() {
+                        style.sound = None;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("volume"));
+                    ui.add(egui::Slider::new(&mut style.volume_db, -40.0..=6.0).suffix(" dB"));
+                });
+            }
             if primary_button(
                 ui,
                 tr("test_alert"),

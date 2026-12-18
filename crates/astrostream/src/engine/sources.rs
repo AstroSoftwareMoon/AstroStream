@@ -25,6 +25,7 @@ pub struct SourceEnv {
     pub alerts: Arc<Mutex<astro_core::alerts::AlertQueue>>,
     pub alert_duration_ms: Arc<std::sync::atomic::AtomicU32>,
     pub captions: Arc<Mutex<String>>,
+    pub sounds: super::audio::SoundPlayer,
 }
 
 pub struct Worker {

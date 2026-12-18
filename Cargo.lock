@@ -269,6 +269,7 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "env_logger",
+ "epaint_default_fonts",
  "global-hotkey",
  "image",
  "log",

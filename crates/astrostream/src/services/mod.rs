@@ -2,6 +2,7 @@
 //! global hotkeys, the local control API + quick panel, plugins and the
 //! Twitch chat alert reader.
 
+pub mod bundled;
 pub mod control;
 pub mod hotkeys;
 pub mod plugins;
@@ -37,6 +38,7 @@ impl Services {
         let (tx, rx) = unbounded();
         let (events_tx, events_rx) = unbounded();
         let hotkeys = hotkeys::Hotkeys::new(tx.clone(), ctx.clone());
+        bundled::install(&store.plugins_dir());
         let mut s = Self {
             tx,
             rx,

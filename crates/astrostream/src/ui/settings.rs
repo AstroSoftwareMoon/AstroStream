@@ -768,23 +768,64 @@ fn alerts(app: &mut AstroApp, ui: &mut egui::Ui) {
             app.profile.alerts.duration_ms = (secs * 1000.0) as u32;
         }
     });
-    ui.add_space(8.0);
-    section_title(ui, tr("test_alert"));
-    ui.horizontal_wrapped(|ui| {
-        for k in AlertKind::ALL {
-            if k == AlertKind::Custom {
-                continue;
-            }
-            if ui.button(format!("{} {k:?}", icon::BELL)).clicked() {
-                app.execute(Command::ShowAlert {
-                    kind: k,
-                    user: "AstroFan".into(),
-                    amount: Some(5),
-                    message: None,
-                });
-            }
-        }
+    row(ui, tr("min_amount"), |ui| {
+        ui.add(egui::DragValue::new(&mut app.profile.alerts.min_amount).range(0..=100_000));
     });
+    ui.add_space(8.0);
+    section_title(ui, tr("template"));
+    ui.label(
+        RichText::new(tr("template_hint"))
+            .color(TEXT_FAINT)
+            .size(11.5),
+    );
+    let mut test = None;
+    for k in AlertKind::ALL {
+        if k == AlertKind::Custom {
+            continue;
+        }
+        ui.horizontal(|ui| {
+            let a = &mut app.profile.alerts;
+            let mut on = !a.disabled.contains(&k);
+            if toggle(ui, &mut on).changed() {
+                if on {
+                    a.disabled.retain(|x| *x != k);
+                } else {
+                    a.disabled.push(k);
+                }
+            }
+            ui.add_sized(vec2(120.0, 22.0), egui::Label::new(tr(k.key())));
+            let idx = match a.templates.iter().position(|(kk, _)| *kk == k) {
+                Some(i) => i,
+                None => {
+                    a.templates.push((k, String::new()));
+                    a.templates.len() - 1
+                }
+            };
+            let sample = astro_core::alerts::AlertEvent::new(k, "{user}", Some(5), None)
+                .headline(i18n::lang());
+            ui.add(
+                egui::TextEdit::singleline(&mut a.templates[idx].1)
+                    .hint_text(sample)
+                    .desired_width(260.0),
+            );
+            if icon_button(ui, icon::PLAY, tr("test_alert"), false).clicked() {
+                test = Some(k);
+            }
+        });
+    }
+    // Don't store empty templates.
+    app.profile
+        .alerts
+        .templates
+        .retain(|(_, t)| !t.trim().is_empty());
+    if let Some(k) = test {
+        app.execute(Command::ShowAlert {
+            kind: k,
+            user: "AstroFan".into(),
+            amount: Some(5),
+            message: Some("GG!".into()),
+        });
+    }
     ui.add_space(12.0);
     section_title(ui, tr("control_server"));
     row(ui, tr("enabled"), |ui| {

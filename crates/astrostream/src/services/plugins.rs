@@ -218,14 +218,25 @@ fn start(
         .spawn(move || {
             let mut crashes = 0;
             while !stop.load(Ordering::SeqCst) && crashes < 4 {
-                let mut cmd = crate::ffmpeg::command(Path::new(&m.command[0]));
-                cmd.args(&m.command[1..])
-                    .current_dir(&dir)
-                    .env("ASTROSTREAM_API", API_VERSION.to_string())
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                let mut c = match cmd.spawn() {
+                // "python3" isn't a command on most Windows installs.
+                let programs: Vec<&str> = if m.command[0] == "python3" && cfg!(windows) {
+                    vec!["python", "py", "python3"]
+                } else {
+                    vec![m.command[0].as_str()]
+                };
+                let spawned = programs.iter().find_map(|prog| {
+                    let mut cmd = crate::ffmpeg::command(Path::new(prog));
+                    cmd.args(&m.command[1..])
+                        .current_dir(&dir)
+                        .env("ASTROSTREAM_API", API_VERSION.to_string())
+                        .env("PYTHONUNBUFFERED", "1")
+                        .env("PYTHONIOENCODING", "utf-8")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    cmd.spawn().ok()
+                });
+                let mut c = match spawned.ok_or_else(|| "not found".to_string()) {
                     Ok(c) => c,
                     Err(e) => {
                         *error.lock() = Some(format!("{}: {e}", m.command[0]));

@@ -1,0 +1,2 @@
+{"id":"chat-overlay","name":"Chat on screen","version":"1.0.0","api":1,"command":["python3","main.py"],
+ "description":"Shows the last chat messages (from the Twitch channel set in Alerts) in a text source called \"Chat\". No browser source needed."}

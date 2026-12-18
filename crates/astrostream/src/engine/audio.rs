@@ -50,6 +50,112 @@ struct Shared {
     errors: Mutex<HashMap<Id, String>>,
     dropped_blocks: AtomicU64,
     running: AtomicBool,
+    /// Effects bus (alert sounds): mixed into track 1 and the monitor.
+    fx: Mutex<Option<Buf>>,
+}
+
+/// Plays alert sounds into the mix so viewers hear them too.
+#[derive(Clone)]
+pub struct SoundPlayer {
+    shared: Arc<Shared>,
+}
+
+impl SoundPlayer {
+    fn bus(&self) -> Buf {
+        self.shared
+            .fx
+            .lock()
+            .get_or_insert_with(|| Arc::new(Mutex::new(ResyncBuffer::new(SAMPLE_RATE))))
+            .clone()
+    }
+
+    /// Built-in two-note chime (no file needed).
+    pub fn chime(&self, volume_db: f32) {
+        let samples = chime_samples(astro_core::audio::db_to_lin(volume_db));
+        let bus = self.bus();
+        std::thread::spawn(move || feed_realtime(&bus, &samples));
+    }
+
+    /// Decodes any audio file with ffmpeg and plays it in real time
+    /// (falls back to the chime if the file can't be decoded).
+    pub fn file(&self, path: &str, volume_db: f32) {
+        let player = self.clone();
+        let args: Vec<String> = [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-t",
+            "15",
+            "-i",
+            path,
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        std::thread::spawn(move || {
+            let decoded = crate::ffmpeg::ffmpeg_path().and_then(|ff| {
+                crate::ffmpeg::command(&ff)
+                    .args(&args)
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success() && !o.stdout.is_empty())
+                    .map(|o| o.stdout)
+            });
+            match decoded {
+                Some(bytes) => {
+                    let g = astro_core::audio::db_to_lin(volume_db);
+                    let samples: Vec<f32> = bytes
+                        .chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * g)
+                        .collect();
+                    feed_realtime(&player.bus(), &samples);
+                }
+                None => player.chime(volume_db),
+            }
+        });
+    }
+}
+
+/// Writes interleaved stereo samples into the bus at real-time pace.
+fn feed_realtime(bus: &Buf, samples: &[f32]) {
+    for chunk in samples.chunks(BLOCK * 2) {
+        bus.lock().push_interleaved(chunk, 2);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A soft "ding-dong" in the AstroStream style: two sine notes with decay.
+pub fn chime_samples(gain: f32) -> Vec<f32> {
+    let sr = SAMPLE_RATE as f32;
+    let len = (sr * 1.1) as usize;
+    let mut out = Vec::with_capacity(len * 2);
+    for i in 0..len {
+        let t = i as f32 / sr;
+        let note = |f: f32, start: f32| {
+            if t < start {
+                return 0.0;
+            }
+            let tt = t - start;
+            let env = (1.0 - (-tt * 60.0).exp()) * (-tt * 4.0).exp();
+            env * ((2.0 * std::f32::consts::PI * f * tt).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * f * 2.0 * tt).sin())
+        };
+        let v = (note(880.0, 0.0) + note(1318.5, 0.16)) * 0.35 * gain;
+        out.push(v);
+        out.push(v);
+    }
+    out
 }
 
 enum DeviceCmd {
@@ -180,6 +286,12 @@ impl AudioEngine {
         *self.shared.caption_tap.lock() = tap;
     }
 
+    pub fn sound_player(&self) -> SoundPlayer {
+        SoundPlayer {
+            shared: self.shared.clone(),
+        }
+    }
+
     pub fn dropped_blocks(&self) -> u64 {
         self.shared.dropped_blocks.load(Ordering::Relaxed)
     }
@@ -199,6 +311,16 @@ fn mixer_thread(shared: Arc<Shared>) {
     let mut mixer = TrackMixer::default();
     let mut out = MixOutput::default();
     let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let mut fx_block = Block::silent();
+    let mut fx_cfg = AudioSource::new(
+        "Alerts",
+        AudioKind::Input {
+            device: String::new(),
+        },
+        0,
+    );
+    fx_cfg.tracks = 1;
+    fx_cfg.monitor = MonitorMode::MonitorAndOutput;
     let period = Duration::from_micros(1_000_000 * BLOCK as u64 / SAMPLE_RATE as u64);
     let t0 = Instant::now();
     let mut k: u64 = 0;
