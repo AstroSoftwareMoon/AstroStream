@@ -27,12 +27,15 @@ pub struct SourceEnv {
     pub alert_duration_ms: Arc<std::sync::atomic::AtomicU32>,
     pub captions: Arc<Mutex<String>>,
     pub sounds: super::audio::SoundPlayer,
+    pub audio: super::audio::MediaStarter,
 }
 
 pub struct Worker {
     pub stop: Arc<AtomicBool>,
     pub child: Arc<Mutex<Option<Child>>>,
     pub handle: Option<JoinHandle<()>>,
+    /// Something to drop when the source stops (e.g. its audio).
+    pub extra: Option<Box<dyn Send>>,
 }
 
 impl Worker {
@@ -51,11 +54,13 @@ impl Worker {
             stop,
             child,
             handle,
+            extra: None,
         }
     }
 
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.extra.take();
         if let Some(mut c) = self.child.lock().take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -242,7 +247,11 @@ fn start(
         }
         SourceKind::Image { path } => media_worker(path.clone(), true, slot, status, fps),
         SourceKind::Media { path, looping } => {
-            media_worker(path.clone(), *looping, slot, status, fps)
+            let mut rt = media_worker(path.clone(), *looping, slot, status, fps);
+            if let Runtime::Worker(w) = &mut rt {
+                w.extra = Some(Box::new(env.audio.media_audio(s.id, path, *looping)));
+            }
+            rt
         }
         SourceKind::Screen { display } => {
             let display = display.clone();

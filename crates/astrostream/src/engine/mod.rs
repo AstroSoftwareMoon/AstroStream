@@ -61,6 +61,7 @@ pub struct Engine {
     pub audio: audio::AudioEngine,
     pub recordings: Vec<Recording>,
     pub streams: Vec<Streaming>,
+    pub replay: Option<output::ReplayBuffer>,
     pub alerts: Arc<Mutex<AlertQueue>>,
     pub alert_duration: Arc<AtomicU32>,
     pub captions: Arc<Mutex<String>>,
@@ -101,6 +102,7 @@ impl Engine {
             audio: audio::AudioEngine::new(),
             recordings: Vec::new(),
             streams: Vec::new(),
+            replay: None,
             alerts: Arc::new(Mutex::new(AlertQueue::default())),
             alert_duration: Arc::new(AtomicU32::new(profile.alerts.duration_ms)),
             captions: Arc::new(Mutex::new(String::new())),
@@ -127,6 +129,70 @@ impl Engine {
     pub fn is_recording(&self) -> bool {
         !self.recordings.is_empty()
     }
+    pub fn is_replay_active(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    pub fn start_replay(&mut self, profile: &Profile) -> Result<(), String> {
+        if self.replay.is_some() {
+            return Ok(());
+        }
+        let r = &profile.record;
+        let enc = VideoEncode {
+            encoder: self.encoder_for(r.encoder),
+            codec: r.codec,
+            preset: r.preset,
+            rate: output::record_rate(r.quality),
+            keyint_s: astro_core::encode::REPLAY_SEGMENT_S,
+        };
+        let rb = output::ReplayBuffer::start(
+            Canvas::Landscape.index(),
+            Self::canvas_format(profile, Canvas::Landscape),
+            enc,
+            r.audio_kbps,
+            r.replay_seconds.clamp(5, 600),
+            &mut self.audio,
+            self.outputs.clone(),
+        )?;
+        self.replay = Some(rb);
+        Ok(())
+    }
+
+    pub fn stop_replay(&mut self) {
+        if let Some(r) = self.replay.take() {
+            r.stop(&self.audio, &self.outputs);
+        }
+    }
+
+    /// Writes the replay buffer to `folder`; reports through notices.
+    pub fn save_replay(&self, folder: PathBuf) -> Result<(), String> {
+        let Some(r) = &self.replay else {
+            return Err(astro_core::i18n::tr("replay_not_running").to_string());
+        };
+        let now = chrono::Local::now();
+        let name = now.format("Replay %Y-%m-%d %H-%M-%S.mp4").to_string();
+        let notices = self.notices.clone();
+        let last = self.last_recording.clone();
+        r.save(folder.join(name), move |res| {
+            let (text, error) = match res {
+                Ok(p) => {
+                    *last.lock() = Some(p.clone());
+                    (
+                        format!("{}: {}", astro_core::i18n::tr("replay_saved"), p.display()),
+                        false,
+                    )
+                }
+                Err(e) => (e, true),
+            };
+            notices.lock().push(Notice {
+                text,
+                error,
+                at: Instant::now(),
+            });
+        });
+        Ok(())
+    }
+
     pub fn is_streaming(&self) -> bool {
         !self.streams.is_empty()
     }
@@ -204,6 +270,7 @@ impl Engine {
             alert_duration_ms: self.alert_duration.clone(),
             captions: self.captions.clone(),
             sounds: self.audio.sound_player(),
+            audio: self.audio.media_starter(),
         };
         self.sources.sync(&sources, &active, &self.slots, &env);
         // Live captions run only while a captions source is visible.
@@ -262,6 +329,18 @@ impl Engine {
                 true,
             );
             self.stop_recording();
+        }
+        if self.replay.as_ref().is_some_and(|r| r.failed()) {
+            let err = self
+                .replay
+                .as_ref()
+                .map(|r| r.stats.lock().last_error.clone())
+                .unwrap_or_default();
+            self.notify(
+                format!("{}: {err}", astro_core::i18n::tr("encoder_error")),
+                true,
+            );
+            self.stop_replay();
         }
         if self.streams.iter().any(|s| s.failed()) {
             let err = self
@@ -545,6 +624,7 @@ impl Engine {
     pub fn shutdown(&mut self) {
         self.stop_stream();
         self.stop_recording();
+        self.stop_replay();
         self.sources.shutdown();
         self.link
             .running

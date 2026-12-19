@@ -13,8 +13,9 @@
 use super::audio::AudioEngine;
 use super::frames::OutputFrames;
 use astro_core::encode::{
-    finalize_mp4_args, record_args, relay_args, stream_encoder_args, AudioInput, Container,
-    EncoderKind, ProgressParser, RateControl, VideoEncode, VideoFormat,
+    finalize_mp4_args, record_args, relay_args, replay_args, replay_pick, replay_save_args,
+    stream_encoder_args, AudioInput, Container, EncoderKind, ProgressParser, RateControl,
+    VideoEncode, VideoFormat,
 };
 use astro_core::model::Id;
 use astro_core::services::Destination;
@@ -403,6 +404,143 @@ pub fn finalize_mp4(path: &Path) -> Result<(), String> {
     }
 }
 
+// ───────────────────────────── replay buffer ─────────────────────────────
+
+/// Keeps the last N seconds of program output on disk as a ring of short
+/// MPEG-TS segments, so a highlight can be saved after it happened.
+pub struct ReplayBuffer {
+    proc: Option<EncoderProc>,
+    dir: PathBuf,
+    pub seconds: u32,
+    pub stats: Arc<Mutex<EncoderStats>>,
+}
+
+impl ReplayBuffer {
+    pub fn start(
+        canvas: usize,
+        video: VideoFormat,
+        encode: VideoEncode,
+        audio_kbps: u32,
+        seconds: u32,
+        audio: &mut AudioEngine,
+        frames: Arc<OutputFrames>,
+    ) -> Result<Self, String> {
+        let tmp = std::env::temp_dir();
+        clean_stale_replays(&tmp);
+        let dir = tmp.join(format!("astrostream-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let stats = Arc::new(Mutex::new(EncoderStats {
+            encoder: encode.encoder.label().to_string(),
+            ..Default::default()
+        }));
+        let d = dir.to_string_lossy().into_owned();
+        let (proc, _) = start_encoder(
+            |inputs| replay_args(&video, &inputs[0], &encode, audio_kbps, &d, seconds),
+            &[(0, "Mix".to_string())],
+            audio,
+            frames,
+            canvas,
+            video,
+            stats.clone(),
+            false,
+        )?;
+        Ok(Self {
+            proc: Some(proc),
+            dir,
+            seconds,
+            stats,
+        })
+    }
+
+    pub fn failed(&self) -> bool {
+        self.proc
+            .as_ref()
+            .is_some_and(|p| p.exited.load(Ordering::SeqCst))
+    }
+
+    /// Joins the newest segments into `dst` on a background thread.
+    pub fn save(&self, dst: PathBuf, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+        let dir = self.dir.clone();
+        let seconds = self.seconds;
+        std::thread::spawn(move || done(save_replay(&dir, seconds, &dst).map(|_| dst)));
+    }
+
+    pub fn stop(mut self, audio: &AudioEngine, frames: &OutputFrames) {
+        if let Some(p) = self.proc.take() {
+            p.finish(audio, frames, false);
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Removes buffers left behind by a crashed/killed instance. A live buffer
+/// writes a segment every 2 s, so anything idle for 10 minutes is stale.
+fn clean_stale_replays(tmp: &Path) {
+    let Ok(rd) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if !e
+            .file_name()
+            .to_string_lossy()
+            .starts_with("astrostream-replay-")
+        {
+            continue;
+        }
+        let idle = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d > Duration::from_secs(600));
+        if idle {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+fn save_replay(dir: &Path, seconds: u32, dst: &Path) -> Result<(), String> {
+    let csv = std::fs::read_to_string(dir.join("segments.csv"))
+        .map_err(|_| "replay buffer is still empty".to_string())?;
+    let segs = replay_pick(&csv, seconds);
+    if segs.is_empty() {
+        return Err("replay buffer is still empty".into());
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    // Copy the segments first: ffmpeg may overwrite them while we join.
+    let work = dir.join(format!("save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let mut list = String::new();
+    for name in &segs {
+        let to = work.join(name);
+        std::fs::copy(dir.join(name), &to).map_err(|e| format!("{name}: {e}"))?;
+        list.push_str(&format!(
+            "file '{}'\n",
+            to.to_string_lossy()
+                .replace('\\', "/")
+                .replace('\'', "'\\''")
+        ));
+    }
+    let list_path = work.join("list.txt");
+    std::fs::write(&list_path, list).map_err(|e| e.to_string())?;
+    let args = replay_save_args(&list_path.to_string_lossy(), &dst.to_string_lossy());
+    let res = crate::ffmpeg::run(&args);
+    let _ = std::fs::remove_dir_all(&work);
+    match res {
+        Some((true, _)) => Ok(()),
+        Some((false, err)) => Err(err
+            .lines()
+            .last()
+            .unwrap_or("replay save failed")
+            .to_string()),
+        None => Err("ffmpeg not found".into()),
+    }
+}
+
 // ───────────────────────────── streaming ─────────────────────────────
 
 struct RelaySlot {
@@ -721,6 +859,84 @@ pub fn record_rate(quality: u32) -> RateControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_save_joins_newest_segments() {
+        let dir = std::env::temp_dir().join(format!("astro-replay-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        // 8 s of A/V in 2 s segments, same muxer settings as the live buffer.
+        let gen: Vec<String> = [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "60",
+            "-c:a",
+            "aac",
+            "-f",
+            "segment",
+            "-segment_time",
+            "2",
+            "-segment_format",
+            "mpegts",
+            "-segment_list_type",
+            "csv",
+            "-segment_list",
+            &format!("{d}/segments.csv"),
+            &format!("{d}/seg%03d.ts"),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        match crate::ffmpeg::run(&gen) {
+            Some((true, _)) => {}
+            Some((false, e)) if e.contains("libx264") || e.contains("Unknown encoder") => return,
+            None => return, // no ffmpeg on this machine
+            Some((false, e)) => panic!("{e}"),
+        }
+        let dst = dir.join("out").join("clip.mp4");
+        save_replay(&dir, 4, &dst).unwrap();
+        let Some(ffprobe) = crate::ffmpeg::ffprobe_path() else {
+            return;
+        };
+        let probe = std::process::Command::new(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&dst)
+            .output()
+            .unwrap();
+        let dur: f64 = String::from_utf8_lossy(&probe.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        assert!((3.5..=6.5).contains(&dur), "duration {dur}");
+        // An empty buffer reports an error instead of producing a file.
+        assert!(save_replay(&dir.join("nope"), 4, &dst).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn backoff_grows_and_caps() {

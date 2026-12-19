@@ -67,13 +67,7 @@ jobs:
           prefix-key: v2-portable
       - name: Tests
         run: cargo test --workspace
+      # Make sure the shipped configuration builds; binaries are published
+      # by the Release workflow, not stored as CI artifacts (storage quota).
       - name: Release build
         run: cargo build --release -p astrostream
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: astrostream-${{ runner.os }}
-          path: |
-            target/release/astrostream
-            target/release/astrostream.exe
-          if-no-files-found: ignore

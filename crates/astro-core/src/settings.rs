@@ -44,6 +44,13 @@ pub struct RecordSettings {
     pub tracks: u8,
     /// Record the vertical canvas to its own file as well.
     pub record_vertical: bool,
+    /// Replay buffer length in seconds.
+    #[serde(default = "default_replay_seconds")]
+    pub replay_seconds: u32,
+}
+
+fn default_replay_seconds() -> u32 {
+    30
 }
 
 impl Default for RecordSettings {
@@ -58,6 +65,7 @@ impl Default for RecordSettings {
             audio_kbps: 192,
             tracks: 0b11,
             record_vertical: true,
+            replay_seconds: 30,
         }
     }
 }

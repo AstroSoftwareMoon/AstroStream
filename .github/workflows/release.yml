@@ -1,12 +1,20 @@
 name: Release
 
+# Builds Windows and Linux packages and attaches them straight to a GitHub
+# release (no intermediate artifacts, so the Actions storage quota is never
+# involved).
+#
+# Two ways to run it:
+#  * push a tag such as v0.1.1, or
+#  * Actions → Release → Run workflow, type the version (e.g. v0.1.1):
+#    the tag is created on the selected branch automatically.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.1.0)"
+        description: "Version to release (e.g. v0.1.1)"
         required: true
 
 permissions:
@@ -17,8 +25,23 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  create:
+    name: Create release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create (or reuse) the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: AstroStream ${{ env.TAG }}
+          body_path: docs/release-notes.md
+          make_latest: true
+
   build:
     name: Build (${{ matrix.name }})
+    needs: create
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -34,8 +57,6 @@ jobs:
             archive: tar.xz
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
       - name: System libraries (Linux)
         if: runner.os == 'Linux'
@@ -78,34 +99,18 @@ jobs:
           cp LICENSE README.md README.es.md THIRD_PARTY_NOTICES.md "$name/"
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a -tzip "$name.zip" "$name" > /dev/null
-            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+            asset="$name.zip"
           else
             tar -czf "$name.tar.gz" "$name"
-            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+            asset="$name.tar.gz"
           fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: ${{ env.ASSET }}
-
-  publish:
-    name: Publish release
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Create GitHub release
+          sha256sum "$asset" > "$asset.sha256"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+          ls -la "$asset"
+      - name: Attach to the release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          name: AstroStream ${{ env.TAG }}
-          body_path: docs/release-notes.md
-          files: dist/*
+          files: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256

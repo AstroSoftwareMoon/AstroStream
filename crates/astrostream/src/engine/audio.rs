@@ -53,6 +53,59 @@ struct Shared {
     running: AtomicBool,
     /// Effects bus (alert sounds): mixed into track 1 and the monitor.
     fx: Mutex<Option<Buf>>,
+    /// Audio of playing video files, by source id (mixed into track 1).
+    media: Mutex<HashMap<Id, Buf>>,
+}
+
+/// Plays the audio track of a video file in real time into the mix.
+/// Dropping it stops playback.
+pub struct MediaAudio {
+    shared: Arc<Shared>,
+    id: Id,
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<std::process::Child>>>,
+}
+
+impl Drop for MediaAudio {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut c) = self.child.lock().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.shared.media.lock().remove(&self.id);
+    }
+}
+
+/// ffmpeg arguments decoding a file's audio as real-time f32 stereo 48 kHz.
+pub fn media_audio_args(path: &str, looping: bool) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-re"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if looping {
+        a.extend(["-stream_loop".into(), "-1".into()]);
+    }
+    a.extend(
+        [
+            "-i", path, "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    a
+}
+
+/// Lets sources start media audio without owning the engine.
+#[derive(Clone)]
+pub struct MediaStarter {
+    engine: Arc<Shared>,
+}
+
+impl MediaStarter {
+    pub fn media_audio(&self, id: Id, path: &str, looping: bool) -> MediaAudio {
+        AudioEngine::start_media(&self.engine, id, path, looping)
+    }
 }
 
 /// Plays alert sounds into the mix so viewers hear them too.
@@ -287,6 +340,46 @@ impl AudioEngine {
         *self.shared.caption_tap.lock() = tap;
     }
 
+    pub fn media_starter(&self) -> MediaStarter {
+        MediaStarter {
+            engine: self.shared.clone(),
+        }
+    }
+
+    /// Starts the audio of a video file source.
+    fn start_media(shared: &Arc<Shared>, id: Id, path: &str, looping: bool) -> MediaAudio {
+        let buf: Buf = Arc::new(Mutex::new(ResyncBuffer::new(SAMPLE_RATE)));
+        shared.media.lock().insert(id, buf.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+        let args = media_audio_args(path, looping);
+        let (s, c) = (stop.clone(), child.clone());
+        std::thread::Builder::new()
+            .name("media-audio".into())
+            .spawn(move || {
+                let Ok(mut ch) = crate::ffmpeg::spawn(&args, false, true) else {
+                    return;
+                };
+                let mut out = ch.stdout.take().expect("stdout");
+                *c.lock() = Some(ch);
+                let mut bytes = vec![0u8; 480 * 2 * 4];
+                while !s.load(Ordering::SeqCst) && out.read_exact(&mut bytes).is_ok() {
+                    let f: Vec<f32> = bytes
+                        .chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                        .collect();
+                    buf.lock().push_interleaved(&f, 2);
+                }
+            })
+            .ok();
+        MediaAudio {
+            shared: shared.clone(),
+            id,
+            stop,
+            child,
+        }
+    }
+
     pub fn sound_player(&self) -> SoundPlayer {
         SoundPlayer {
             shared: self.shared.clone(),
@@ -312,6 +405,16 @@ fn mixer_thread(shared: Arc<Shared>) {
     let mut mixer = TrackMixer::default();
     let mut out = MixOutput::default();
     let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let mut media_blocks: HashMap<Id, Block> = HashMap::new();
+    let mut media_cfg = AudioSource::new(
+        "Media",
+        AudioKind::Input {
+            device: String::new(),
+        },
+        0,
+    );
+    media_cfg.tracks = 1;
+    media_cfg.monitor = MonitorMode::Off;
     let mut fx_block = Block::silent();
     let mut fx_cfg = AudioSource::new(
         "Alerts",
@@ -371,11 +474,31 @@ fn mixer_thread(shared: Arc<Shared>) {
             Some(b) => b.lock().pull(&mut fx_block),
             None => false,
         };
+        // Video files' own audio → main track.
+        let media: Vec<(Id, Buf)> = shared
+            .media
+            .lock()
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        media_blocks.retain(|id, _| media.iter().any(|(m, _)| m == id));
+        let mut media_live = Vec::new();
+        for (id, b) in &media {
+            let block = media_blocks.entry(*id).or_default();
+            if b.lock().pull(block) {
+                media_live.push(*id);
+            }
+        }
         mixer.mix(
             config
                 .iter()
                 .filter_map(|s| Some((s, blocks.get(&s.id)?)))
-                .chain(fx_real.then_some((&fx_cfg, &fx_block))),
+                .chain(fx_real.then_some((&fx_cfg, &fx_block)))
+                .chain(
+                    media_live
+                        .iter()
+                        .filter_map(|id| Some((&media_cfg, media_blocks.get(id)?))),
+                ),
             &mut out,
         );
 
@@ -704,6 +827,61 @@ mod tests {
         assert_eq!(s.len() % 2, 0);
         let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.2 && peak <= 1.0, "peak {peak}");
+    }
+
+    #[test]
+    fn media_audio_args_loop_and_realtime() {
+        let a = media_audio_args("clip.mp4", true);
+        assert!(a.contains(&"-re".to_string()));
+        assert!(a.windows(2).any(|w| w[0] == "-stream_loop" && w[1] == "-1"));
+        assert_eq!(a.last().unwrap(), "pipe:1");
+        assert!(!media_audio_args("x", false).contains(&"-stream_loop".to_string()));
+    }
+
+    /// A video file's soundtrack reaches track 1 (needs ffmpeg; skipped otherwise).
+    #[test]
+    fn media_audio_reaches_track_one() {
+        if crate::ffmpeg::ffmpeg_path().is_none() {
+            eprintln!("ffmpeg not installed; skipping");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("astro-media-{}.mkv", std::process::id()));
+        let gen = [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=3",
+            "-shortest",
+            path.to_str().unwrap(),
+        ]
+        .map(String::from);
+        assert!(crate::ffmpeg::run(&gen).is_some_and(|(ok, _)| ok));
+        let mut engine = AudioEngine::new();
+        let (_, rx) = engine.add_sink(0);
+        let media = engine
+            .media_starter()
+            .media_audio(42, path.to_str().unwrap(), false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut heard = 0.0f32;
+        // lavfi's sine is at 1/8 full scale (~0.125 peak).
+        while std::time::Instant::now() < deadline && heard < 0.05 {
+            if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
+                for b in bytes.chunks_exact(4) {
+                    heard = heard.max(f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs());
+                }
+            }
+        }
+        drop(media);
+        let _ = std::fs::remove_file(&path);
+        assert!(heard > 0.05, "media audio not mixed (peak {heard})");
     }
 
     /// Alert sounds must reach the recorded/streamed main track.

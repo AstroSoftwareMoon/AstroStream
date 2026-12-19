@@ -306,6 +306,17 @@ impl AstroApp {
         }
     }
 
+    pub fn toggle_replay(&mut self) {
+        if self.engine.is_replay_active() {
+            self.engine.stop_replay();
+        } else {
+            match self.engine.start_replay(&self.profile) {
+                Ok(()) => self.engine.notify(tr("replay_started"), false),
+                Err(e) => self.engine.notify(e, true),
+            }
+        }
+    }
+
     pub fn toggle_stream(&mut self) {
         if self.engine.is_streaming() {
             self.engine.stop_stream();
@@ -456,6 +467,13 @@ impl AstroApp {
             Command::StartRecording if !self.engine.is_recording() => self.toggle_record(),
             Command::StopRecording if self.engine.is_recording() => self.toggle_record(),
             Command::ToggleRecording => self.toggle_record(),
+            Command::ToggleReplayBuffer => self.toggle_replay(),
+            Command::SaveReplay => {
+                if let Err(e) = self.engine.save_replay(self.recordings_dir.clone()) {
+                    self.engine.notify(e.clone(), true);
+                    return Reply::err(e);
+                }
+            }
             Command::StartStream
             | Command::StopStream
             | Command::StartRecording
@@ -823,6 +841,40 @@ impl AstroApp {
                     .clicked()
                 {
                     self.toggle_record();
+                }
+                ui.add_space(6.0);
+
+                // Replay buffer: click to arm, click again to save the clip.
+                let armed = self.engine.is_replay_active();
+                let r = pill_button(
+                    ui,
+                    &format!(
+                        "{} {}",
+                        icon::CLOCK_COUNTER_CLOCKWISE,
+                        if armed { tr("save") } else { "" }
+                    ),
+                    armed,
+                    vec2(if armed { 84.0 } else { 40.0 }, 36.0),
+                )
+                .on_hover_text(if armed {
+                    format!(
+                        "{} ({} s) — {}",
+                        tr("save_replay"),
+                        self.profile.record.replay_seconds,
+                        tr("right_click_stop")
+                    )
+                } else {
+                    tr("replay_buffer").to_string()
+                });
+                if r.clicked() {
+                    if armed {
+                        let _ = self.execute(Command::SaveReplay);
+                    } else {
+                        self.toggle_replay();
+                    }
+                }
+                if r.secondary_clicked() && armed {
+                    self.toggle_replay();
                 }
                 ui.add_space(10.0);
 

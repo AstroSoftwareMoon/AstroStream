@@ -92,6 +92,7 @@ That's it — no sign-up, no wizard. Your recordings go to `Videos/AstroStream`.
 **🪄 Advanced**
 - **Background removal without green screen** (local ML): remove, blur or replace
 - **Live captions** generated locally with whisper.cpp
+- **Replay buffer**: keep the last 5–600 s and save the highlight with one click or a hotkey
 - Global hotkeys, **quick panel for your phone**, local control API
 - 10 bundled extensions (clock, countdown, sub goal, chat on screen, chat commands, now playing, auto-BRB, uptime, credits, webhook alerts)
 - English & Spanish UI (follows your system language)
@@ -128,10 +129,11 @@ That's it — no sign-up, no wizard. Your recordings go to `Videos/AstroStream`.
 | Chat panel | Built in (Twitch) | Browser dock | Built in |
 | Plugins | Out-of-process, any language, stable protocol | Huge ecosystem, native C/C++, can break on updates | App store (some paid) |
 | Background removal, live captions, AI co-host | Built in, all local-capable | Plugins | Check their current plan |
+| Replay buffer | Built in | Built in | Built in |
 | Maturity | **New (v0.1)** | 10+ years, battle-tested | Mature |
 
 **Where OBS still wins today:** macOS builds, Wayland/PipeWire capture, NDI,
-replay buffer, audio from video files, scripting depth and a decade of
+scripting depth and a decade of
 plugins and tutorials. **Where Streamlabs wins:** cloud themes, tipping
 integrations and follower alerts out of the box (Twitch only shows follows to
 logged-in apps; AstroStream reads chat anonymously, so follows come from
@@ -207,7 +209,6 @@ enable it, and the AI provider you choose (Ollama keeps everything on your PC).
 
 - Release builds for Windows and Linux; the code compiles for macOS but isn't packaged or tested yet (no window capture or desktop audio there).
 - Linux screen capture uses X11 (works under XWayland); native Wayland/PipeWire capture is planned.
-- Video files play without their audio track for now.
 - The browser source needs Edge, Chrome, Chromium or Brave installed.
 - Live captions need a whisper.cpp model (e.g. `ggml-base.bin`, ~150 MB) that you download once.
 - Chat panel: Twitch today; Kick and YouTube chat are planned.

@@ -417,6 +417,102 @@ pub fn record_args(
     a
 }
 
+/// Length of one replay-buffer segment in seconds.
+pub const REPLAY_SEGMENT_S: u32 = 2;
+
+/// Replay buffer: encodes continuously into short MPEG-TS segments that
+/// overwrite each other in a ring (`seg000.ts`…), listing finished ones in
+/// `segments.csv`. Saving joins the newest ones (see [`replay_save_args`]).
+pub fn replay_args(
+    video: &VideoFormat,
+    audio: &AudioInput,
+    enc: &VideoEncode,
+    audio_kbps: u32,
+    dir: &str,
+    seconds: u32,
+) -> Vec<String> {
+    let mut a = pre_input_args(enc.encoder);
+    a.extend(video_input_args(video));
+    a.extend(audio_input_args(audio));
+    a.extend(map_args(std::slice::from_ref(audio)));
+    a.extend(video_codec_args(enc, video.fps));
+    a.extend(audio_codec_args(1, audio_kbps));
+    a.extend(progress_args());
+    // Keyframe at every segment boundary so segments can be joined cleanly.
+    let wrap = seconds.div_ceil(REPLAY_SEGMENT_S) + 3;
+    let sep = if dir.contains('\\') { '\\' } else { '/' };
+    a.extend([
+        s("-force_key_frames"),
+        format!("expr:gte(t,n_forced*{REPLAY_SEGMENT_S})"),
+        s("-f"),
+        s("segment"),
+        s("-segment_time"),
+        s(REPLAY_SEGMENT_S),
+        s("-segment_format"),
+        s("mpegts"),
+        s("-segment_wrap"),
+        s(wrap),
+        s("-segment_list"),
+        format!("{dir}{sep}segments.csv"),
+        s("-segment_list_type"),
+        s("csv"),
+        s("-reset_timestamps"),
+        s("1"),
+        s("-y"),
+        format!("{dir}{sep}seg%03d.ts"),
+    ]);
+    a
+}
+
+/// Picks the newest finished segments covering `seconds` from the CSV
+/// segment list (lines `file,start,end`; with a ring, names repeat — the
+/// last occurrence is the newest).
+pub fn replay_pick(csv: &str, seconds: u32) -> Vec<String> {
+    let names: Vec<&str> = csv
+        .lines()
+        .filter_map(|l| l.split(',').next())
+        .map(|n| n.trim().trim_matches('"'))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let want = seconds.div_ceil(REPLAY_SEGMENT_S).max(1) as usize;
+    let mut out: Vec<String> = Vec::new();
+    for n in names.iter().rev() {
+        if out.iter().any(|o| o == n) {
+            break; // wrapped around: older than everything we have
+        }
+        out.push(n.to_string());
+        if out.len() == want {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Joins segments listed in a concat file into an MP4.
+pub fn replay_save_args(concat_list: &str, dst: &str) -> Vec<String> {
+    vec![
+        s("-hide_banner"),
+        s("-loglevel"),
+        s("error"),
+        s("-nostdin"),
+        s("-f"),
+        s("concat"),
+        s("-safe"),
+        s("0"),
+        s("-i"),
+        s(concat_list),
+        s("-c"),
+        s("copy"),
+        s("-bsf:a"),
+        s("aac_adtstoasc"),
+        s("-movflags"),
+        s("+faststart"),
+        s("-y"),
+        s(dst),
+    ]
+}
+
 /// Remux a fragmented recording into a normal MP4 with the index up front.
 pub fn finalize_mp4_args(src: &str, dst: &str) -> Vec<String> {
     vec![
@@ -752,6 +848,35 @@ mod tests {
         assert!(p.feed("[flv @ 0x1] Failed to connect").is_none());
         assert!(is_progress_line("out_time_us=5"));
         assert!(!is_progress_line("[tcp @ 0x55] Connection refused"));
+    }
+
+    #[test]
+    fn replay_buffer_args_and_picking() {
+        let a = replay_args(
+            &V,
+            &AudioInput {
+                port: 1,
+                title: "Mix".into(),
+            },
+            &enc(EncoderKind::X264, RateControl::Quality(20)),
+            160,
+            "/tmp/rb",
+            30,
+        );
+        assert!(has_pair(&a, "-f", "segment"));
+        assert!(has_pair(&a, "-segment_wrap", "18"));
+        assert!(has_pair(&a, "-segment_list", "/tmp/rb/segments.csv"));
+        assert_eq!(a.last().unwrap(), "/tmp/rb/seg%03d.ts");
+        let csv = "seg000.ts,0,2\nseg001.ts,0,2\nseg002.ts,0,2\nseg000.ts,0,2\nseg001.ts,0,2\n";
+        // Ring wrapped: newest are 002 (old round) then 000, 001.
+        assert_eq!(replay_pick(csv, 4), vec!["seg000.ts", "seg001.ts"]);
+        assert_eq!(
+            replay_pick(csv, 60),
+            vec!["seg002.ts", "seg000.ts", "seg001.ts"]
+        );
+        assert!(replay_pick("", 10).is_empty());
+        let s = replay_save_args("list.txt", "out.mp4");
+        assert!(has_pair(&s, "-f", "concat") && has_pair(&s, "-c", "copy"));
     }
 
     #[test]

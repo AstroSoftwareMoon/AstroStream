@@ -89,6 +89,7 @@ Y ya está: sin registro y sin asistente. Las grabaciones van a `Vídeos/AstroSt
 **🪄 Avanzado**
 - **Quitar el fondo sin pantalla verde** (IA local): quitar, desenfocar o sustituir
 - **Subtítulos en directo** generados en local con whisper.cpp
+- **Replay buffer**: guarda los últimos 5–600 s y salva la jugada con un clic o un atajo
 - Atajos globales, **panel rápido para el móvil**, API de control local
 - 10 extensiones incluidas (reloj, cuenta atrás, objetivo de subs, chat en pantalla, comandos de chat, canción actual, BRB automático, tiempo en directo, créditos, alertas por webhook)
 - Interfaz en español e inglés (sigue el idioma del sistema)
@@ -125,10 +126,11 @@ Y ya está: sin registro y sin asistente. Las grabaciones van a `Vídeos/AstroSt
 | Panel de chat | Integrado (Twitch) | Dock de navegador | Integrado |
 | Plugins | Fuera de proceso, cualquier lenguaje, protocolo estable | Ecosistema enorme, C/C++ nativo, pueden romperse al actualizar | Tienda (algunos de pago) |
 | Quitar fondo, subtítulos, copiloto IA | Integrados, todos pueden ir en local | Plugins | Consulta su plan actual |
+| Replay buffer | Incluido | Incluido | Incluido |
 | Madurez | **Nuevo (v0.1)** | Más de 10 años, muy probado | Maduro |
 
 **Dónde OBS sigue ganando hoy:** versión para macOS, captura Wayland/PipeWire,
-NDI, búfer de repetición, audio de archivos de vídeo, scripting y una década de
+NDI, scripting y una década de
 plugins y tutoriales. **Dónde gana Streamlabs:** temas en la nube, integraciones
 de donaciones y alertas de seguidores de serie (Twitch solo muestra los follows a
 apps con sesión iniciada; AstroStream lee el chat de forma anónima, así que los
@@ -204,7 +206,6 @@ el proveedor de IA que elijas (con Ollama todo se queda en tu PC).
 
 - Versiones para Windows y Linux; el código compila para macOS pero aún no se empaqueta ni se prueba (allí no hay captura de ventanas ni audio del escritorio).
 - En Linux la captura de pantalla usa X11 (funciona con XWayland); la captura nativa Wayland/PipeWire está prevista.
-- Los archivos de vídeo se reproducen sin su pista de audio por ahora.
 - La fuente de navegador necesita Edge, Chrome, Chromium o Brave instalado.
 - Los subtítulos necesitan un modelo de whisper.cpp (p. ej. `ggml-base.bin`, ~150 MB) que se descarga una vez.
 - Panel de chat: Twitch de momento; el chat de Kick y YouTube está previsto.

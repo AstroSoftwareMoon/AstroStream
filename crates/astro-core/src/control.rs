@@ -30,6 +30,10 @@ pub enum Command {
     StartRecording,
     StopRecording,
     ToggleRecording,
+    /// Start/stop the replay buffer (last N seconds kept in memory/disk).
+    ToggleReplayBuffer,
+    /// Save the replay buffer to the recordings folder.
+    SaveReplay,
     ToggleStudioMode,
     /// Toggle mute (or set it when `muted` is given) of a mixer channel.
     SetMute {

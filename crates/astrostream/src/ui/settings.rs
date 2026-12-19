@@ -502,6 +502,9 @@ fn output(app: &mut AstroApp, ui: &mut egui::Ui) {
     row(ui, tr("vertical_record"), |ui| {
         toggle(ui, &mut r.record_vertical);
     });
+    row(ui, tr("replay_seconds"), |ui| {
+        ui.add(egui::Slider::new(&mut r.replay_seconds, 5..=600));
+    });
 }
 
 fn stream(app: &mut AstroApp, ui: &mut egui::Ui) {
@@ -766,6 +769,10 @@ fn command_label(c: &Command) -> String {
     match c {
         Command::ToggleRecording => format!("{} {}", icon::RECORD, tr("record")),
         Command::ToggleStream => format!("{} {}", icon::BROADCAST, tr("go_live")),
+        Command::ToggleReplayBuffer => {
+            format!("{} {}", icon::CLOCK_COUNTER_CLOCKWISE, tr("replay_buffer"))
+        }
+        Command::SaveReplay => format!("{} {}", icon::CLOCK_COUNTER_CLOCKWISE, tr("save_replay")),
         Command::Transition => format!("{} {}", icon::ARROWS_LEFT_RIGHT, tr("transition")),
         Command::ToggleStudioMode => tr("studio_mode").to_string(),
         Command::SetMute { source, .. } => {
@@ -836,6 +843,9 @@ fn hotkeys(app: &mut AstroApp, ui: &mut egui::Ui) {
         }
         if ui.button(format!("+ {}", tr("transition"))).clicked() {
             add(Command::Transition);
+        }
+        if ui.button(format!("+ {}", tr("save_replay"))).clicked() {
+            add(Command::SaveReplay);
         }
         for s in scenes {
             if ui.button(format!("+ {s}")).clicked() {
