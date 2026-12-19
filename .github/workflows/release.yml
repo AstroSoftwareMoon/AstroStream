@@ -56,7 +56,9 @@ jobs:
         run: |
           url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${{ matrix.ffmpeg }}.${{ matrix.archive }}"
           curl -sSfL -o "ffmpeg.${{ matrix.archive }}" "$url"
-          if [ "${{ matrix.archive }}" = "zip" ]; then unzip -q ffmpeg.zip; else tar -xf ffmpeg.tar.xz; fi
+          # Windows runners have 7-Zip but no unzip.
+          if [ "${{ matrix.archive }}" = "zip" ]; then 7z x -y -bso0 ffmpeg.zip; else tar -xf ffmpeg.tar.xz; fi
+          ls "${{ matrix.ffmpeg }}/bin"
       - name: Package
         shell: bash
         run: |
